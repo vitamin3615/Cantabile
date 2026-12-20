@@ -1,0 +1,68 @@
+{
+  "name": "cantabile-studio",
+  "productName": "Cantabile",
+  "description": "A desktop singing studio with guided practice and adaptive coaching",
+  "version": "1.1.0",
+  "type": "module",
+  "private": true,
+  "main": "build/main.cjs",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && vite build && esbuild desktop/main.ts desktop/preload.ts --bundle --outdir=build --platform=node --external:electron --format=cjs --out-extension:.js=.cjs",
+    "start": "npm run build && electron .",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "npm run build && node node_modules/electron/install.js && electron-builder --win dir --publish never",
+    "installer": "npm run package && electron-builder --prepackaged release/win-unpacked --win nsis --x64 --publish never",
+    "smoke": "npm run build && tsx tests/studio.mjs && tsx tests/voice.mjs && tsx tests/pitch-playback.mjs"
+  },
+  "build": {
+    "appId": "studio.cantabile.desktop",
+    "files": [
+      "build/**",
+      "dist/**"
+    ],
+    "extraFiles": [
+      "THIRD-PARTY.txt",
+      "README.md"
+    ],
+    "win": {
+      "icon": "art/cantabile.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "artifactName": "Cantabile-Setup-${version}-${arch}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "packElevateHelper": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cantabile Singing Coach",
+      "uninstallDisplayName": "Cantabile Singing Coach",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist"
+  },
+  "devDependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/newsreader": "^5.3.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.94.0",
+    "playwright": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "signalsmith-stretch-js": "0.2.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "author": "Cantabile"
+}

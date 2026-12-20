@@ -1,0 +1,143 @@
+import { detectMidi } from './analysis'
+import { sampleRate, wav } from './lesson'
+import type { Note, Point, Lesson } from './types'
+
+/** Offload long audio work to a disposable worker so the transport stays responsive. */
+export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: string): Promise<T> {
+  const worker = new Worker(new URL('./pitch.worker.ts', import.meta.url), {type:'module'})
+  return new Promise<T>((resolve, reject) => {
+    worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.output)
+    worker.onerror = event => reject(new Error(event.message))
+    worker.postMessage({task: title === undefined ? 'take' : 'song', pcm, title})
+  }).finally(() => worker.terminate())
+}
+
+/** Decode the selected MP3 or video audio track as mono for pitch analysis and sharing. */
+export async function decode(file: File) {
+  const ctx = new OfflineAudioContext(1,1,sampleRate)
+  const audio = await ctx.decodeAudioData(await file.arrayBuffer())
+  const pcm = new Float32Array(audio.length)
+  for (let channel=0; channel<audio.numberOfChannels; channel++) {
+    const input = audio.getChannelData(channel)
+    for (let i=0; i<pcm.length; i++) pcm[i] += input[i]/audio.numberOfChannels
+  }
+  if (audio.duration < .4) throw new Error('This track is too short. Choose a song with audio.')
+  return pcm
+}
+
+/** Play a segment of PCM at a pitch-preserving speed, reporting seconds and end of playback. */
+export function listen(pcm: Float32Array, start: number, end: number, rate: number,
+  update: (seconds: number)=>void, finish: (error?: string)=>void) {
+  const clip = wav(pcm.subarray(Math.round(start*sampleRate), Math.round(end*sampleRate)))
+  const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], {type:clip.mime}))
+  const audio = new Audio(url)
+  audio.preservesPitch = true
+  audio.playbackRate = rate
+  let frame = 0, done = false
+  /** Release the audio source even when a phrase is interrupted. */
+  function stop() {
+    if (done) return
+    done = true
+    audio.pause()
+    URL.revokeObjectURL(url)
+    cancelAnimationFrame(frame)
+  }
+  /** Follow the media clock instead of assuming uninterrupted playback. */
+  function tick() {
+    update(start+audio.currentTime)
+    frame = requestAnimationFrame(tick)
+  }
+  audio.onended = () => { stop(); finish() }
+  audio.play().then(() => { if (!done) tick() }).catch(() => {
+    if (!done) { stop(); finish('Playback failed. Check the audio output and try again.') }
+  })
+  return stop
+}
+
+interface Recording {
+  start: number; end: number; bpm: number; rate: number; click: boolean; guide: Note[]
+  countIn?: number
+  onTime: (time:number, count:number)=>void; onPitch: (point:Point)=>void
+  onEnd: (pcm:Float32Array)=>void; onError: (message:string)=>void
+}
+
+/** Capture one complete take, synchronized to the requested lead-in (four beats by default) and optional guide. */
+export function record(options: Recording) {
+  const {start,end,bpm,rate,click,guide,onTime,onPitch,onEnd,onError} = options
+  const ctx = new AudioContext({sampleRate, latencyHint: 'interactive'})
+  let stream: MediaStream | undefined, capture: AudioWorkletNode | undefined
+  let done = false, frame = 0
+  /** Cancel scheduled sounds and release mic permission for this take. */
+  function stop() {
+    if (done) return
+    done = true
+    cancelAnimationFrame(frame)
+    stream?.getTracks().forEach(t => t.stop())
+    capture?.disconnect()
+    void ctx.close()
+  }
+  /** Queue a short tone at the given context time, in hertz, seconds and linear amplitude. */
+  function tone(at: number, hz: number, length: number, level: number) {
+    const osc = ctx.createOscillator(), volume = ctx.createGain()
+    osc.frequency.value = hz
+    volume.gain.setValueAtTime(0,at)
+    volume.gain.linearRampToValueAtTime(level, at+Math.min(.009,length/3))
+    volume.gain.linearRampToValueAtTime(level*.55, at+length*.75)
+    volume.gain.linearRampToValueAtTime(0, at+length)
+    osc.connect(volume).connect(ctx.destination)
+    osc.start(at)
+    osc.stop(at+length+.01)
+  }
+  /** Request permission from this gesture, then put cues and sample capture on the same clock. */
+  async function begin() {
+    await ctx.resume()
+    if (done) return
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      channelCount: 1, echoCancellation: false, autoGainControl: false, noiseSuppression: false
+    } })
+    if (done) { stream.getTracks().forEach(t => t.stop()); return }
+    await ctx.audioWorklet.addModule('./capture.js')
+    if (done) return
+    const beat = 60 / bpm / rate
+    const countIn = options.countIn ?? 4
+    const zero = ctx.currentTime + .1 + countIn*beat
+    const length = Math.round((end-start)/rate*sampleRate)
+    const source = ctx.createMediaStreamSource(stream)
+    // Keep the recorder as an input-only worklet. A silent speaker connection can switch
+    // Chromium to a slower timer after 30 seconds without a metronome or guide.
+    capture = new AudioWorkletNode(ctx,'capture',{
+      numberOfOutputs:0,processorOptions: { start: Math.round(zero*sampleRate), length }
+    })
+    source.connect(capture)
+    capture.port.onmessage = ({data}) => {
+      if (done) return
+      if (data.pcm) { stop(); onEnd(data.pcm); return }
+      const midi = detectMidi(data.window, sampleRate)
+      if (midi !== null) onPitch({time: start+data.frame/sampleRate*rate, midi})
+    }
+    stream.getAudioTracks()[0].onended = () => {
+      if (!done) { stop(); onError('Microphone disconnected. Reconnect it and try again.') }
+    }
+    for (let b=-countIn; b<(click ? length/sampleRate/beat : 0); b++)
+      tone(zero+b*beat, b%4===0 ? 1280 : 875, .046, b<0 ? .22 : .11)
+    for (const n of guide) tone(zero+(n.start-start)/rate,440*2**((n.midi-69)/12),(n.end-n.start)/rate,.09)
+    /** Update beat countdown and cursor from the recording clock. */
+    function tick() {
+      const delta = ctx.currentTime-zero
+      onTime(Math.min(end,start+Math.max(0,delta*rate)), Math.max(0,Math.min(countIn,Math.ceil(-delta/beat))))
+      if (delta > length/sampleRate+2) {
+        stop()
+        onError('No microphone samples arrived. Check your input device.')
+      } else frame = requestAnimationFrame(tick)
+    }
+    tick()
+  }
+  void begin().catch(error => {
+    if (!done) {
+      stop()
+      onError(error.name === 'NotAllowedError' ? 'Allow desktop microphone access in Windows Settings, then try again.' :
+        'Could not start the microphone. ' + error.message)
+    }
+  })
+  return stop
+}

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>YouTube player</title>
+<style>body{background:black;margin:0}iframe{display:block;border:0;width:100vw;height:100vh}</style></head>
+<body><div id="video"></div>
+<script>
+const id = location.hash.slice(1)
+let player
+/** Report player state to the parent studio without exposing any controls to other frames. */
+function report(data) { parent.postMessage({id, ...data}, '*') }
+/** Initialize the official embedded player for the video selected in the studio. */
+function onYouTubeIframeAPIReady() {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(id)) return
+  player = new YT.Player('video', {
+    videoId: id, playerVars: { playsinline: 1, origin: location.origin, rel: 0 },
+    events: {
+      onReady() {
+        setInterval(() => report({ duration: player.getDuration(), title: player.getVideoData().title,
+          time: player.getCurrentTime(), state: player.getPlayerState(), rate: player.getPlaybackRate() }), 80)
+      },
+      onError(event) { report({ error: event.data }) },
+      onAutoplayBlocked() { report({ error: 'blocked' }) }
+    }
+  })
+}
+window.addEventListener('message', event => {
+  if (event.source !== parent || !player?.loadVideoById) return
+  const {action, start, end, rate} = event.data
+  if (action === 'play') {
+    player.loadVideoById({ videoId:id, startSeconds:start, endSeconds:end })
+    player.setPlaybackRate(rate)
+  }
+  if (action === 'pause') player.pauseVideo()
+})
+</script>
+<script src="https://www.youtube.com/iframe_api" onerror="report({error:'offline'})"></script></body></html>
