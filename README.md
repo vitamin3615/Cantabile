@@ -23,7 +23,7 @@ Cantabile was developed iteratively through real singing practice in collaborati
 
 ## Install & Quick Start (Windows x64)
 
-1. Download and run [Cantabile Setup (Windows x64)](https://github.com/vitamin3615/Cantabile/releases/latest) (`Cantabile-Setup-1.2.0-x64.exe`) once (adds **Cantabile Singing Coach** to Desktop and Start menu; unsigned build, so Windows SmartScreen may prompt).
+1. Download and run [Cantabile Setup (Windows x64 Pre-release)](https://github.com/vitamin3615/Cantabile/releases/tag/v1.2.0) (`Cantabile-Setup-1.2.0-x64.exe`) once (adds **Cantabile Singing Coach** to Desktop and Start menu; unsigned build, so Windows SmartScreen may prompt).
 2. Complete **Start voice check** (recommended with wired headphones) or skip it and start with the built-in **Vocal Warm-up** or **Evening Light** study.
 3. Click **Add song** to import a local audio/video file or public YouTube URL. Choose **Set up Gemini** in Settings if you want optional cloud lyric transcription and AI coaching.
 
