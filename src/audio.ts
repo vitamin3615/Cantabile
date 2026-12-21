@@ -1,6 +1,7 @@
 import { detectMidi } from './analysis'
-import { sampleRate, wav } from './lesson'
-import type { Note, Point, Lesson } from './types'
+import { sampleRate, wav, waveBytes } from './lesson'
+import { musicRate } from './backing'
+import type { Note, Point, Lesson, Stereo } from './types'
 
 /** Offload long audio work to a disposable worker so the transport stays responsive. */
 export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: string): Promise<T> {
@@ -12,17 +13,33 @@ export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: stri
   }).finally(() => worker.terminate())
 }
 
-/** Decode the selected MP3 or video audio track as mono for pitch analysis and sharing. */
-export async function decode(file: File) {
-  const ctx = new OfflineAudioContext(1,1,sampleRate)
-  const audio = await ctx.decodeAudioData(await file.arrayBuffer())
-  const pcm = new Float32Array(audio.length)
-  for (let channel=0; channel<audio.numberOfChannels; channel++) {
-    const input = audio.getChannelData(channel)
-    for (let i=0; i<pcm.length; i++) pcm[i] += input[i]/audio.numberOfChannels
-  }
+/** Decode an audio or video blob for stereo accompaniment. Duplicate mono sources into both channels. */
+export async function decodeMusic(file:Blob):Promise<Stereo> {
+  const ctx = new OfflineAudioContext(2,1,musicRate)
+  const audio=await ctx.decodeAudioData(await file.arrayBuffer())
   if (audio.duration < .4) throw new Error('This track is too short. Choose a song with audio.')
-  return pcm
+  return [audio.getChannelData(0),audio.getChannelData(audio.numberOfChannels>1?1:0)]
+}
+
+/** Resample one or two channels to a mono reference without changing the recording's duration. */
+export async function monoAt(channels:Float32Array[],from:number,to:number) {
+  const length=channels[0].length
+  const ctx=new OfflineAudioContext(1,Math.round(length*to/from),to)
+  const input=ctx.createBuffer(channels.length,length,from)
+  channels.forEach((c,i)=>input.getChannelData(i).set(c))
+  const source=ctx.createBufferSource()
+  source.buffer=input
+  source.connect(ctx.destination)
+  source.start()
+  return (await ctx.startRendering()).getChannelData(0)
+}
+
+/** Save only the decoded audio of the chosen media. Keep the original stereo information for local separation. */
+export async function decode(file:File) {
+  const channels=await decodeMusic(file)
+  const pcm=await monoAt(channels,musicRate,sampleRate)
+  const stereo=new Blob([waveBytes(channels,musicRate)],{type:'audio/wav'})
+  return {pcm,stereo}
 }
 
 /** Play a segment of PCM at a pitch-preserving speed, reporting seconds and end of playback. */

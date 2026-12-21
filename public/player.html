@@ -14,7 +14,7 @@ function onYouTubeIframeAPIReady() {
     videoId: id, playerVars: { playsinline: 1, origin: location.origin, rel: 0 },
     events: {
       onReady() {
-        setInterval(() => report({ duration: player.getDuration(), title: player.getVideoData().title,
+        setInterval(() => report({ duration: player.getDuration(), title: player.getVideoData().title, author: player.getVideoData().author,
           time: player.getCurrentTime(), state: player.getPlayerState(), rate: player.getPlaybackRate() }), 80)
       },
       onError(event) { report({ error: event.data }) },

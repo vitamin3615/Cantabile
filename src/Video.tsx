@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 export interface VideoState {
-  duration: number; time: number; title: string; state: number; rate: number; error?: string
+  duration: number; time: number; title: string; author?: string; state: number; rate: number; error?: string
 }
 export interface VideoCommand {action: 'pause'|'play'; start?: number; end?: number; rate?: number}
 

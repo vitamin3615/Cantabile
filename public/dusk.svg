@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" preserveAspectRatio="none"><defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500"><defs>
 <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#25213f"/><stop offset=".25" stop-color="#493866"/><stop offset=".50" stop-color="#b76583"/><stop offset=".68" stop-color="#ffb572"/><stop offset="1" stop-color="#3a2947"/></linearGradient>
 <radialGradient id="halo"><stop stop-color="#ffcba5" stop-opacity=".78"/><stop offset="1" stop-color="#ff9c87" stop-opacity="0"/></radialGradient>
 <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".64" numOctaves="3" stitchTiles="stitch"/></filter>

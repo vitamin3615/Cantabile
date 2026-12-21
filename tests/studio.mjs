@@ -118,6 +118,7 @@ try {
   await click('Add song')
   await click('YouTube')
   await page.getByLabel('YouTube URL').fill('https://youtu.be/M7lc1UVf-VE')
+  await page.getByRole('switch',{name:'Find timed lyrics automatically'}).uncheck()
   await page.waitForFunction(()=>document.querySelector('dialog input[type=number]')?.value==='30')
   await click('Create lesson')
   await page.locator('.line').nth(1).click()

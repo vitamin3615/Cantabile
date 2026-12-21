@@ -452,6 +452,7 @@ describe('coach', () => {
       reference: makeSlicedClip(refBytes, 'audio/mpeg'),
       take: makeSlicedClip(takeBytes, 'audio/wav'),
       shift: -4,
+      lines: [{index:0,pitch:86,timing:88,coverage:90},{index:9,pitch:12,timing:null,coverage:10}],
       profile: {low: 50, center: 55, high: 60, steadiness: 15, echo: makeCoachRequest().metrics},
     });
 
@@ -490,6 +491,8 @@ describe('coach', () => {
 
     const contextText = parts[0]?.text ?? '';
     assert.ok(contextText.includes('"totalPriorAttempts":1'));
+    assert.ok(contextText.includes('"lineScore":{"pitch":86,"timing":88,"coverage":90}'));
+    assert.ok(!contextText.includes('"lineScore":{"pitch":12'));
     assert.ok(contextText.includes('"practiceRate":0.9'));
     assert.ok(contextText.includes('"semitonesFromOriginal":-4'));
     assert.ok(contextText.includes('"comfortableLow":"D3","easyNote":"G3","comfortableHigh":"C4"'));

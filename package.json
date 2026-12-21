@@ -2,18 +2,18 @@
   "name": "cantabile-studio",
   "productName": "Cantabile",
   "description": "A desktop singing studio with guided practice and adaptive coaching",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "private": true,
   "main": "build/main.cjs",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "npm run check && vite build && esbuild desktop/main.ts desktop/preload.ts --bundle --outdir=build --platform=node --external:electron --format=cjs --out-extension:.js=.cjs",
+    "build": "npm run check && vite build && esbuild desktop/main.ts desktop/preload.ts desktop/separate.ts --bundle --outdir=build --platform=node --external:electron --external:onnxruntime-node --format=cjs --out-extension:.js=.cjs",
     "start": "npm run build && electron .",
     "test": "tsx --test tests/*.test.ts",
     "package": "npm run build && node node_modules/electron/install.js && electron-builder --win dir --publish never",
     "installer": "npm run package && electron-builder --prepackaged release/win-unpacked --win nsis --x64 --publish never",
-    "smoke": "npm run build && tsx tests/studio.mjs && tsx tests/voice.mjs && tsx tests/pitch-playback.mjs"
+    "smoke": "npm run build && tsx tests/studio.mjs && tsx tests/voice.mjs && tsx tests/pitch-playback.mjs && tsx tests/lyrics.mjs && tsx tests/karaoke.mjs"
   },
   "build": {
     "appId": "studio.cantabile.desktop",
@@ -24,6 +24,33 @@
     "extraFiles": [
       "THIRD-PARTY.txt",
       "README.md"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models",
+        "filter": [
+          "htdemucs.onnx",
+          "LICENSE.txt"
+        ]
+      },
+      {
+        "from": "node_modules/onnxruntime-node",
+        "to": "node_modules/onnxruntime-node",
+        "filter": [
+          "package.json",
+          "dist/**/*.js",
+          "bin/napi-v6/win32/x64/**"
+        ]
+      },
+      {
+        "from": "node_modules/onnxruntime-common",
+        "to": "node_modules/onnxruntime-common",
+        "filter": [
+          "package.json",
+          "dist/cjs/**/*"
+        ]
+      }
     ],
     "win": {
       "icon": "art/cantabile.ico",
@@ -56,13 +83,16 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "lucide-react": "^1.94.0",
+    "music-metadata": "13.6.3",
+    "onnxruntime-node": "1.31.1",
     "playwright": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "signalsmith-stretch-js": "0.2.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "yaml": "2.9.1"
   },
   "author": "Cantabile"
 }

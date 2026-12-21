@@ -1,0 +1,56 @@
+.karaoke-button {flex:none;white-space:nowrap;gap:7px;border-radius:12px;background:#392e53;color:#fff;padding:13px 16px;font-size:14px;font-weight:620}
+.karaoke-button:hover:not(:disabled) {color:#ffcab3;background:#4b386a}
+.karaoke-button svg {color:#ffc1a1}
+dialog.performance {
+  inset:0;width:100vw;height:100dvh;max-height:none;max-width:none;margin:0;border:0;border-radius:0;padding:0;color:#fffafa;
+  background:linear-gradient(180deg,#14112c8a 0%,#201b3c65 32%,#28152e80 55%,#181329d9 77%,#141127fa 100%),url('/dusk.svg') 84% center/cover;
+  color-scheme:dark;overflow:hidden
+}
+.performance-shell {height:100%;width:min(92vw,1700px);margin:auto;display:grid;grid-template-rows:auto minmax(0,1fr) auto;padding:clamp(24px,4.5vh,60px) 0}
+.performance-top {gap:25px}
+.performance-name {min-width:0;gap:15px}
+.performance-name div {min-width:0}
+.performance-name h2 {color:white;line-height:1.16;letter-spacing:-.025em;font-size:clamp(24px,2.5vw,42px)}
+.performance-name h2,.performance-name span {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.performance-name span {color:#d2c9e3;margin-top:3px;font-size:14px}
+.performance-top>.row:last-child {flex:none}
+.performance-tag {display:flex;align-items:center;gap:7px;color:#ffc7a9;font-size:14px;letter-spacing:.02em;padding-right:18px;border-right:1px solid #fff3}
+.performance .icon {height:42px;width:42px;color:#eee6ff}
+.performance .icon:hover:not(:disabled) {background:#ffffff21;color:white}
+.performance button:focus-visible,.performance select:focus-visible,.performance input:focus-visible {outline:2px solid #ffc1a1}
+.performance-center {min-height:0;padding-block:clamp(5px,3vh,40px)}
+.performance-missing {height:100%;display:grid;gap:15px;place-content:center;text-align:center;justify-items:center}
+.performance-missing .secondary {color:var(--ink)}
+.performance-missing p {color:#f6eaff}
+.performance-controls {width:min(100%,1210px);margin-inline:auto;font-size:14px}
+.performance-options,.performance-options>.row {display:flex;align-items:center;justify-content:center;gap:10px;min-height:40px}
+.performance-options button,.performance-speed button {border:1px solid #ffffff29;padding:10px 16px;gap:7px;border-radius:28px;background:#2c233e9e;color:#efe8fc;font-size:14px;white-space:nowrap}
+.performance-options button[aria-pressed=true] {background:#fff2e5;color:#402837;border-color:transparent}
+.performance-options button:hover:not(:disabled),.performance-speed button:hover:not(:disabled) {background:#5a4878;color:white}
+.performance-options button:disabled {opacity:.7}
+.performance-options button[aria-pressed=true] svg {color:#b64533}
+.performance-note {min-height:30px;color:#e2d8ee;text-align:center;font-size:13px;padding:8px 0 4px}
+.performance-note [role=alert] {color:#ffd0a9}
+.performance-note button {margin-left:9px;color:#ffcca9;text-decoration:underline}
+.performance-seek {font-variant-numeric:tabular-nums;color:#e1dbea;gap:18px;margin:clamp(12px,2.8vh,36px) 0 clamp(8px,2vh,26px)}
+.performance input[type=range] {height:5px;background:#ffffff47}
+.performance input[type=range]::-webkit-slider-thumb {width:14px;height:14px;background:#ffbf96}
+.performance-bar {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:25px}
+.performance-bar input[type=range] {width:115px;height:4px}
+.performance-bar input[type=range]::-webkit-slider-thumb {width:11px;height:11px;background:#fff}
+.performance-transport {gap:25px}
+.performance-play {width:clamp(55px,7.6vh,76px);aspect-ratio:1;font-size:21px;color:#392135;background:#ffbd99;border-radius:100%;box-shadow:0 3px 25px #ffaf8b33}
+.performance-play:hover:not(:disabled) {color:#251732;background:#ffceb1}
+.performance-speed {justify-content:flex-end}
+.performance-speed button {font-size:13px;padding:8px 12px;border-color:transparent;background:transparent}
+.performance-speed button[aria-pressed=true] {color:#ffcfb5}
+.performance-speed select {padding:7px 12px;border-radius:10px;border:1px solid #ffffff29;background:#332949}
+@media(max-width:1150px){
+  .karaoke-button {padding-inline:12px}
+  .performance-options button {padding:9px 13px;font-size:13px}
+}
+@media(max-height:745px){
+  .performance-shell {padding-block:18px}
+  .performance-center {padding-block:7px}
+  .performance-seek {margin:11px 0}
+}

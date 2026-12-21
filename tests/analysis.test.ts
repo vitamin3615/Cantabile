@@ -477,6 +477,16 @@ describe('offlineLesson', () => {
       assert.equal(p.text, '');
       assert.equal(p.notes.length, 0);
     }
+
+    const sustained = offlineLesson(synthTone(57, 8.0, SR), SR, 'Sustained');
+    assert.ok(sustained.phrases.length >= 2);
+    let covered = 0;
+    for (const p of sustained.phrases) {
+      assert.ok(p.notes.length >= 1, `expected guide note in phrase [${p.start}, ${p.end}]`);
+      assert.equal(p.notes[0]!.midi, 57);
+      for (const n of p.notes) covered += n.end - n.start;
+    }
+    assert.ok(covered >= 7.8, `expected sustained note coverage >= 7.8s, got ${covered}`);
   });
 });
 

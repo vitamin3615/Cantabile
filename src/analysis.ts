@@ -1,4 +1,4 @@
-import type { Advice, Attempt, Lesson, Metrics, Mode, Note, Phrase, Point, Song, VoiceProfile } from './types';
+import type { Advice, Attempt, Lesson, LineResult, Metrics, Mode, Note, Phrase, Point, Song, VoiceProfile } from './types';
 
 const MIN_FREQ = 62; // Allow C2 with a small margin for a singer's pitch variation.
 const MAX_FREQ = 1200;
@@ -671,9 +671,10 @@ function scoreNotes(
  * @param first Zero-based starting phrase index (inclusive).
  * @param last Zero-based ending phrase index (inclusive).
  * @param allowOctave Accept a consistent octave shift in practice. Voice setup checks the actual register.
+ * @param lines Optional output for the independent phrase scores from this same take.
  * @returns Singing accuracy metrics including 0..100 pitch/timing/coverage, signed cents/offsetMs, voicedSeconds, and weakest phrase index.
  */
-export function analyze(points: Point[], song: Song, first: number, last: number, allowOctave = true): Metrics {
+export function analyze(points: Point[], song: Song, first: number, last: number, allowOctave = true, lines?: LineResult[]): Metrics {
   const phraseCount = song.phrases.length;
   if (phraseCount === 0) {
     return {
@@ -714,6 +715,11 @@ export function analyze(points: Point[], song: Song, first: number, last: number
   for (let i = lo; i <= hi; i++) {
     const phrase = song.phrases[i]!;
     totalPhraseDur += Math.max(0, phrase.end - phrase.start);
+    if (lines && !phrase.notes.length) {
+      const seconds = computeVoicedSeconds(clusters, step, phrase.start, phrase.end);
+      const coverage = seconds >= 0.08 ? clamp(Math.round(100 * seconds / (phrase.end - phrase.start)), 0, 100) : 0;
+      lines.push({ index: i, pitch: null, timing: null, coverage });
+    }
     for (const n of phrase.notes) {
       if (Number.isFinite(n.start) && Number.isFinite(n.end) && Number.isFinite(n.midi) && n.end > n.start) {
         selectedNotes.push(n);
@@ -744,7 +750,8 @@ export function analyze(points: Point[], song: Song, first: number, last: number
 
   let weakest: number | null = null;
   let pitchSpot: Metrics['pitchSpot'];
-  if (overall.pitch !== null || overall.timing !== null || overall.coverage >= 10) {
+  const measured = overall.pitch !== null || overall.timing !== null || overall.coverage >= 10;
+  if (lines || measured) {
     let worstScore = Infinity;
     for (let i = lo; i <= hi; i++) {
       const pNotes = song.phrases[i]!.notes
@@ -753,6 +760,8 @@ export function analyze(points: Point[], song: Song, first: number, last: number
       if (pNotes.length === 0) continue;
 
       const ps = scoreNotes(pNotes, clusters, voicedPoints, octaveShift, step);
+      lines?.push({ index: i, pitch: ps.pitch, timing: ps.timing, coverage: ps.coverage });
+      if (!measured) continue;
       let phraseScore: number;
       if (ps.coverage < 10 || ps.pitch === null) {
         phraseScore = ps.coverage * 0.5;
@@ -770,6 +779,7 @@ export function analyze(points: Point[], song: Song, first: number, last: number
     }
   }
 
+  lines?.sort((a, b) => a.index - b.index);
   return {
     pitch: overall.pitch,
     timing: overall.timing,
@@ -1099,11 +1109,9 @@ function splitPhrases(
   for (let i = 0; i < splitTimes.length - 1; i++) {
     const start = splitTimes[i]!;
     const end = splitTimes[i + 1]!;
-    const isLast = i === splitTimes.length - 2;
     const pNotes: Note[] = [];
     for (const n of notes) {
-      const mid = (n.start + n.end) * 0.5;
-      if (mid >= start && (isLast ? mid <= end : mid < end)) {
+      if (n.end > start && n.start < end) {
         const ns = Math.max(start, n.start);
         const ne = Math.min(end, n.end);
         if (ne > ns + 0.02) pNotes.push({ start: ns, end: ne, midi: n.midi });

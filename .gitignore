@@ -5,3 +5,5 @@ release/
 reports/
 .env*
 .DS_Store
+models/*.onnx
+models/*.download

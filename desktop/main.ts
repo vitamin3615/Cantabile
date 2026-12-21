@@ -4,6 +4,8 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { coach, createLesson } from './gemini'
+import { findLyrics, videoDetails } from './lyrics'
+import { endSeparation, separate } from './instrumental'
 
 app.setName('Cantabile')
 const page = join(__dirname, '../dist/index.html')
@@ -75,10 +77,11 @@ app.whenReady().then(() => {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
   session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
-    contents === win.webContents && permission === 'media' && details.mediaType === 'audio' && details.isMainFrame)
+    contents === win.webContents && details.isMainFrame &&
+    (permission === 'fullscreen' || (permission === 'media' && details.mediaType === 'audio')))
   session.defaultSession.setPermissionRequestHandler((contents, permission, grant, details) =>
-    grant(contents === win.webContents && permission === 'media' && details.isMainFrame &&
-      details.requestingUrl === trusted && 'mediaTypes' in details && !!details.mediaTypes?.every(t => t === 'audio')))
+    grant(contents === win.webContents && details.isMainFrame && details.requestingUrl === trusted &&
+      (permission === 'fullscreen' || (permission === 'media' && 'mediaTypes' in details && !!details.mediaTypes?.every(t => t === 'audio')))))
 
   /** Register an IPC operation by name for requests from our bundled main document only. */
   function handle(name: string, action: (...args: any[]) => unknown) {
@@ -89,6 +92,12 @@ app.whenReady().then(() => {
   }
   handle('status', status)
   handle('player', playerUrl)
+  handle('lyrics', (title, artist) => findLyrics(title, artist, app.getVersion()))
+  handle('videoDetails', videoDetails)
+  handle('separate', separate)
+  handle('endSeparation', endSeparation)
+  win.webContents.on('did-start-loading',()=>endSeparation())
+  win.on('closed',()=>endSeparation())
   handle('configure', (on: boolean, newKey?: string) => {
     const next = newKey === undefined ? saved : newKey.trim()
     if (on && !(next || supplied)) throw new Error('Enter a Gemini API key.')

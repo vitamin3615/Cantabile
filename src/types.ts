@@ -1,8 +1,20 @@
 export interface Note { start: number; end: number; midi: number }
-export interface Phrase { start: number; end: number; text: string; notes: Note[] }
+export interface Phrase { start: number; end: number; text: string; notes: Note[]; words?: LyricWord[] }
+export interface LyricQuery { title:string; artist:string; duration:number }
+export interface LyricCandidate {
+  id:number; trackName:string; artistName:string; albumName:string; duration:number
+  timing:'word'|'line'|'plain'
+}
+export interface LyricWord { start:number; end:number; text:string }
+export interface LyricLine { start:number; end?:number; text:string; words?:LyricWord[] }
+export interface LyricHit extends LyricCandidate { lyrics:string; lines?:LyricLine[] }
+export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'; timing:'word'|'line'|'estimated' }
+export interface LineResult { index:number; pitch:number|null; timing:number|null; coverage:number }
 export interface Lesson { title: string; artist: string; bpm: number; phrases: Phrase[]; duration?: number }
 export interface Song extends Lesson {
   id: string; kind: 'demo'|'file'|'youtube'; duration: number; videoId?: string
+  // Preserve notes outside lyric windows so later timing corrections are reversible.
+  guide?: Note[]
 }
 export type Mode = 'phrase'|'section'|'full'
 export interface Point { time: number; midi: number }
@@ -23,10 +35,14 @@ export interface Advice {
 export interface Attempt {
   mode: Mode; first: number; last: number; at: number; metrics: Metrics; advice: Advice; ai: boolean
   shift?: number; drill?: string
+  lines?: LineResult[]; mapRevision?: number
 }
 export interface Clip { bytes: Uint8Array; mime: 'audio/wav'|'audio/mpeg' }
+export type Stereo = [Float32Array,Float32Array]
+export interface BackingTrack { audio:Blob; kind:'separated'|'instrumental' }
 export interface CoachRequest {
   song: Song; mode: Mode; first: number; last: number; metrics: Metrics; history: Attempt[]
+  lines?: LineResult[]
   take: Clip; reference?: Clip; rate: number
   profile?: VoiceProfile; shift?: number
 }

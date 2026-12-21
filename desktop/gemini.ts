@@ -142,6 +142,7 @@ const COACH_SYSTEM_PROMPT = [
   '- Speak directly to the learner. Use short sentences. Limit each field to 22 words. Never mention indices, percentages or phrase numbers in prose. Identify the spot by lyric or time.',
   '- Never infer physiological causes or breath support. If there is no clear singing, say so. Do not praise a missing quality. Note targets are estimates, so compare with the actual reference.',
   '- Listen directly to the singer microphone take and compare against the reference excerpt or YouTube song when provided.',
+  '- Use each lineScore to locate one challenging lyric. Check the recording before giving a cue. A null score means that measurement is unavailable.',
   '- Account for the practice playback rate (e.g. 0.8x slow practice is intentional; do not call slow practice dragging).',
   '- Combine audible musical qualities (intonation drift, scoops, vowel placement, breath support, onset/release, rhythm, phrasing, diction) with the objective DSP metrics (pitch 0..100, timing 0..100, coverage 0..100, cents: negative=flat/positive=sharp, offsetMs: negative=early/positive=late, voicedSeconds, weakest 0-based phrase index).',
   '- If the take is mostly silent, clipped, or low coverage, acknowledge that honestly and guide clean vocal entry or mic level first.',
@@ -809,9 +810,15 @@ function buildCoachBody(request: CoachRequest): GeminiRequestBody {
   }
 
   const practicedPhrases: Array<Record<string, unknown>> = [];
+  const results = new Map(request.lines?.map(line => [line.index, line]));
   for (let i = request.first; i <= request.last; i++) {
     const phrase = request.song.phrases[i];
-    if (phrase) practicedPhrases.push(summarizePhrase(phrase, i));
+    if (!phrase) continue;
+    const result = results.get(i);
+    practicedPhrases.push({
+      ...summarizePhrase(phrase, i),
+      lineScore: result && {pitch: result.pitch, timing: result.timing, coverage: result.coverage},
+    });
   }
 
   const songOutline = request.song.phrases.map((phrase, index) => ({

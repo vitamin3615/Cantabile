@@ -1,3 +1,4 @@
+import { ANY_CJK_RE, Karaoke, findActivePhraseIndex } from './Karaoke';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { Note, Phrase, Point, Song } from './types';
@@ -29,13 +30,6 @@ interface ViewState extends Viewport {
 
 interface IndexedNote extends Note {
   phraseIndex: number;
-}
-
-interface LyricToken {
-  text: string;
-  isSpace: boolean;
-  start: number;
-  end: number;
 }
 
 interface ContourGeometry {
@@ -73,10 +67,7 @@ const RIGHT_MARGIN = 20;
 const TOP_MARGIN = 14;
 const BOTTOM_MARGIN = 14;
 
-const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
-const ANY_CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
-const CJK_PUNCT_RE = /[，。！？、；：」』】）》…]/;
-const TRAILING_LATIN_PUNCT_RE = /^[,.;:!?]$/;
+
 
 /** Constrains `value` to the inclusive range `[min, max]`. */
 function clamp(value: number, min: number, max: number): number {
@@ -157,29 +148,6 @@ function normalizePoints(points: readonly Point[]): Point[] {
     valid.sort((a, b) => a.time - b.time);
   }
   return valid;
-}
-
-/** Finds the active phrase index within `phrases` at `time`, previewing the next phrase during inter-phrase rests. */
-function findActivePhraseIndex(phrases: readonly Phrase[], time: number): number {
-  if (phrases.length <= 1) return 0;
-
-  for (let i = 0; i < phrases.length; i += 1) {
-    const phrase = phrases[i];
-    if (!phrase) continue;
-    const bounds = getPhraseBounds(phrase);
-    if (time < bounds.start) {
-      if (i === 0) return 0;
-      const prevPhrase = phrases[i - 1];
-      if (!prevPhrase) return i;
-      const prevBounds = getPhraseBounds(prevPhrase);
-      const gap = Math.max(0, bounds.start - prevBounds.end);
-      const switchAt = prevBounds.end + Math.min(0.35, gap * 0.35);
-      return time >= switchAt ? i : i - 1;
-    }
-    if (time <= bounds.end) return i;
-  }
-
-  return phrases.length - 1;
 }
 
 /** Computes the target horizontal time window `[start, end]` for single-phrase fit or multi-phrase paging/following. */
@@ -533,104 +501,8 @@ function buildContourGeometry(
   return { paths, dots, liveTip };
 }
 
-/** Computes `[0, 1]` karaoke progress for `phrase` at `time`, synchronized to guide notes when available. */
-function computeLyricProgress(phrase: Phrase | undefined, time: number): number {
-  if (!phrase) return 0;
 
-  const notes = collectIndexedNotes([phrase]);
-  if (notes.length > 0) {
-    const firstNote = notes[0];
-    const lastNote = notes[notes.length - 1];
-    if (firstNote && lastNote) {
-      const start = firstNote.start;
-      const end = Math.max(lastNote.end, start + 0.01);
-      if (time <= start) return 0;
-      if (time >= end) return 1;
 
-      const count = notes.length;
-      for (let i = 0; i < count; i += 1) {
-        const note = notes[i];
-        if (!note) continue;
-        if (time < note.start) return i / count;
-        if (time <= note.end) {
-          const frac = clamp((time - note.start) / Math.max(0.01, note.end - note.start), 0, 1);
-          return (i + frac) / count;
-        }
-      }
-      return 1;
-    }
-  }
-
-  const dur = phrase.end - phrase.start;
-  if (dur <= 0) return time >= phrase.start ? 1 : 0;
-  return clamp((time - phrase.start) / dur, 0, 1);
-}
-
-/** Tokenizes a lyric into weighted karaoke units that preserve Latin word kerning and CJK character wrapping. */
-function tokenizeLyric(text: string): { tokens: LyricToken[]; totalWeight: number; isCjk: boolean } {
-  const trimmed = text.trim();
-  if (!trimmed) return { tokens: [], totalWeight: 0, isCjk: false };
-
-  const isCjk = ANY_CJK_RE.test(trimmed);
-  const raw: Array<{ text: string; isSpace: boolean; weight: number }> = [];
-  let wordBuf = '';
-
-  const flushWord = (): void => {
-    if (!wordBuf) return;
-    raw.push({ text: wordBuf, isSpace: false, weight: Math.max(1, wordBuf.length) });
-    wordBuf = '';
-  };
-
-  const chars = Array.from(trimmed);
-  for (let i = 0; i < chars.length; i += 1) {
-    const ch = chars[i];
-    if (!ch) continue;
-
-    if (/\s/.test(ch)) {
-      flushWord();
-      const prev = raw[raw.length - 1];
-      if (prev && !prev.isSpace) {
-        raw.push({ text: ' ', isSpace: true, weight: 0.35 });
-      }
-    } else if (CJK_CHAR_RE.test(ch)) {
-      flushWord();
-      raw.push({ text: ch, isSpace: false, weight: 1.55 });
-    } else if (CJK_PUNCT_RE.test(ch)) {
-      flushWord();
-      const prev = raw[raw.length - 1];
-      if (prev && !prev.isSpace) {
-        prev.text += ch;
-        prev.weight += 0.35;
-      } else {
-        raw.push({ text: ch, isSpace: false, weight: 0.4 });
-      }
-    } else if (!wordBuf && TRAILING_LATIN_PUNCT_RE.test(ch)) {
-      const prev = raw[raw.length - 1];
-      if (prev && !prev.isSpace) {
-        prev.text += ch;
-        prev.weight += 0.35;
-      } else {
-        wordBuf += ch;
-      }
-    } else {
-      wordBuf += ch;
-    }
-  }
-  flushWord();
-
-  const totalWeight = raw.reduce((sum, item) => sum + item.weight, 0);
-  if (totalWeight <= 0) return { tokens: [], totalWeight: 0, isCjk };
-
-  let cursor = 0;
-  const tokens: LyricToken[] = raw.map((item) => {
-    const start = cursor / totalWeight;
-    cursor += item.weight;
-    const end = cursor / totalWeight;
-    return { text: item.text, isSpace: item.isSpace, start, end };
-  });
-
-  return { tokens, totalWeight, isCjk };
-}
 
 /** Maps stage `phase` and `count` to concise status copy and optional countdown badge value. */
 function getStatusMeta(phase: StagePhase, count: number): StatusMeta {
@@ -1015,16 +887,15 @@ export default function Stage({ song, first, last, time, points, phase, count, o
 
   const currentText = currentPhrase?.text ?? '';
   const comingText = comingPhrase?.text ?? '';
-  const lyricProgress = useMemo(() => computeLyricProgress(currentPhrase, safeTime), [currentPhrase, safeTime]);
-  const tokenized = useMemo(() => tokenizeLyric(currentText), [currentText]);
+  const isCjk = ANY_CJK_RE.test(currentText);
   const statusMeta = getStatusMeta(phase, count);
-  const entry = currentPhrase?.notes[0]?.start ?? currentPhrase?.start;
+  const entry = currentPhrase?.words?.[0]?.start ?? currentPhrase?.notes[0]?.start ?? currentPhrase?.start;
   if (entry > safeTime && (phase === 'singing' || phase === 'listening')) {
     const beats = Math.ceil((entry - safeTime) * song.bpm / 60);
     statusMeta.label = `Entry in ${beats} ${beats === 1 ? 'beat' : 'beats'}`;
   }
 
-  const isLongLyric = tokenized.totalWeight > 44;
+  const isLongLyric = currentText.length > (isCjk ? 27 : 44);
   const showEmptyHint = passageNotes.length === 0 && sortedPoints.length === 0;
   const showLiveTip = (phase === 'singing' || phase === 'replay') && contour.liveTip !== null;
 
@@ -1364,48 +1235,14 @@ export default function Stage({ song, first, last, time, points, phase, count, o
           <p
             className={[
               'cantabile-stage__lyric-current',
-              tokenized.isCjk ? 'cantabile-stage__lyric-current--cjk' : '',
+              isCjk ? 'cantabile-stage__lyric-current--cjk' : '',
               isLongLyric ? 'cantabile-stage__lyric-current--compact' : '',
             ]
               .filter(Boolean)
               .join(' ')}
           >
-            {tokenized.tokens.length > 0 ? (
-              tokenized.tokens.map((token, idx) => {
-                if (token.isSpace) {
-                  return ' ';
-                }
-                if (lyricProgress >= token.end) {
-                  return (
-                    <span key={idx} className="cantabile-stage__token cantabile-stage__token--sung">
-                      {token.text}
-                    </span>
-                  );
-                }
-                if (lyricProgress <= token.start) {
-                  return (
-                    <span key={idx} className="cantabile-stage__token">
-                      {token.text}
-                    </span>
-                  );
-                }
-                const span = Math.max(0.0001, token.end - token.start);
-                const localPct = clamp(((lyricProgress - token.start) / span) * 100, 0, 100);
-                const center = localPct * 1.12 - 6;
-                const mask = `linear-gradient(90deg, #000 ${center - 6}%, transparent ${center + 6}%)`;
-                return (
-                  <span key={idx} className="cantabile-stage__token cantabile-stage__token--sweeping">
-                    <span className="cantabile-stage__token-base">{token.text}</span>
-                    <span
-                      className="cantabile-stage__token-fill"
-                      aria-hidden="true"
-                      style={{ WebkitMaskImage: mask, maskImage: mask }}
-                    >
-                      {token.text}
-                    </span>
-                  </span>
-                );
-              })
+            {currentPhrase && currentText ? (
+              <Karaoke phrase={currentPhrase} time={safeTime}/>
             ) : (
               <span className="cantabile-stage__lyric-rest" aria-hidden="true">
                 {activePhrases.length > 0 ? '♪' : ''}

@@ -1,6 +1,6 @@
 # Cantabile
 
-On Windows x64, run [Cantabile Setup](release/Cantabile-Setup-1.1.0-x64.exe) once. The installer opens Cantabile and adds **Cantabile Singing Coach** to your desktop and Start menu. The build is unsigned, so Windows may show an unknown-publisher warning.
+On Windows x64, run [Cantabile Setup](release/Cantabile-Setup-1.2.0-x64.exe) once. The installer opens Cantabile and adds **Cantabile Singing Coach** to your desktop and Start menu. The build is unsigned, so Windows may show an unknown-publisher warning.
 
 To uninstall, find **Cantabile Singing Coach** under **Settings → Apps → Installed apps**. Your saved songs and practice profile stay on the computer.
 
@@ -36,9 +36,18 @@ Use **Add song** for MP3, MP4 with a supported audio track, M4A, WAV or a public
 
 Without Gemini, local files use the dominant pitch as a guide. Solo vocals work best. YouTube playback requires a working connection and an embeddable video. Without a mapped melody, YouTube practice supports manual lyrics and vocal coverage. If video playback fails after mapping, **Hear piano** plays the estimated melody.
 
-Check estimated notes, tempo and lyrics against the performance. A dense mix may cause the guide to follow an instrument. The pencil beside **Lyrics** lets you change BPM, edit line starts, preview a phrase and correct individual pitches. Paste one line per phrase or use timestamps such as `[00:12.50]`. The moving lyric highlight estimates word timing.
+Check estimated notes, tempo and lyrics against the performance. A dense mix may cause the guide to follow an instrument. When **Find timed lyrics automatically** is on, Cantabile uses embedded lyrics first and otherwise checks LRCLIB by title and artist; use **Find lyrics** to pick or offset a version at any time. The pencil beside **Lyrics** lets you change BPM, edit line starts, preview a phrase and correct individual pitches. Paste one line per phrase or use timestamps such as `[00:12.50]`. The Lyrics panel tracks per-line practice progress for the current key and sweeps word timing as you sing.
 
 **Pitch** measures closeness to the guide, allowing a consistent octave change. **Timing** compares detected note entries. **Coverage** measures how much of the guide contained a detectable voice. A dash means there was too little evidence to score. Use a wired headset to reduce delay and speaker bleed.
+
+## Karaoke
+
+Select **Karaoke** from the studio header to sing the full song with centered lyrics, word highlights, upcoming lines, optional four-beat **Count-in**, and full-screen view. Karaoke keeps the microphone off and never saves practice takes.
+
+- **Piano melody** plays the mapped melody in your current practice key without the original singer.
+- **Remove vocals** (for uploaded recordings) runs the bundled HT-Demucs model offline on this PC to keep the backing band and suppress vocals; light traces of the singer may remain on dense mixes.
+- **Add instrumental** imports a matching instrumental file (checked against your lesson duration), transposes it to your practice key, and optionally blends in the **Add piano** guide.
+- Speed and key settings match your studio session, and generated or imported backing tracks stay saved locally for each song.
 
 ## Data and Gemini
 
@@ -48,10 +57,10 @@ The voice check runs locally and discards setup audio. Only confirmed measuremen
 
 Gemini lesson creation sends the reference audio or YouTube URL and any supplied lyrics to Google. Gemini coaching sends the practice take, reference, lyrics, practice key, metrics, any saved voice check measurements and recent results. API fees may apply. If coaching fails, local feedback remains available.
 
-Imported mono audio, lesson details and practice history stay in the app profile on this PC. Microphone audio stays in memory for immediate replay. Replacing a take or leaving the studio discards it. Removing an imported song clears its saved copy and history, leaving the source file intact.
+Imported audio, generated or uploaded backing tracks, lesson details and practice history stay in the app profile on this PC. Microphone audio stays in memory for immediate replay. Replacing a take or leaving the studio discards it. Removing an imported song clears its saved copies and history, leaving the source file intact.
 
 ## Development
 
-Use Node.js 26 on Windows. Run `npm ci`, then `npm start`. Run `npm test` for deterministic checks and `npm run smoke` for desktop tests with synthetic microphone input. Run `npm run package` to generate `release/win-unpacked` or `npm run installer` to also build the one-click installer. Set `CANTABILE_EXE` to the packaged executable path to test that build.
+Use Node.js 26 on Windows. Run `npm ci`, then `npm start`. Local vocal removal expects `models/htdemucs.onnx` (MIT, bundled into `resources/models` during packaging and excluded from Git). Run `npm test` for deterministic checks and `npm run smoke` for desktop tests with synthetic microphone input. Run `npm run package` to generate `release/win-unpacked` or `npm run installer` to also build the one-click installer. Set `CANTABILE_EXE` to the packaged executable path to test that build.
 
 Desktop tests use isolated profiles and a simulated YouTube player. Setting `CANTABILE_LIVE_TEST=1` also sends one synthetic practice take and its synthetic profile to Gemini and may incur an API charge.

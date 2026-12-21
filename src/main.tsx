@@ -3,15 +3,21 @@ import '@fontsource-variable/newsreader/index.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AudioLines, BookOpen, ChartNoAxesColumn, ChevronRight, CircleAlert, Headphones, ListMusic, LoaderCircle,
-  Mic, Music2, PencilLine, Piano, Plus, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
+  Mic, MicVocal, Music2, PencilLine, Piano, Plus, Search, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
 import { demo, noteComparison, playStudy, prompts, warmup } from './demo'
 import { EditLyrics, ImportSong, Modal, Preferences, message } from './Dialogs'
+import { FindLyrics } from './FindLyrics'
+import { Performance } from './Performance'
+import { LyricsPanel, lineScore } from './LyricsPanel'
+import { findActivePhraseIndex } from './Karaoke'
+import { lineHistory, lineProgress } from './lineProgress'
+import { remap } from './lyrics'
 import { Video } from './Video'
 import type { VideoCommand, VideoState } from './Video'
 import { clock, media, modes, readLibrary, sampleRate, span, wav } from './lesson'
 import type { Entry } from './lesson'
 import type { Settings } from './bridge'
-import type { Attempt, Metrics, Mode, Point, VoiceSettings } from './types'
+import type { Attempt, LineResult, Metrics, Mode, Point, VoiceSettings } from './types'
 import { listen, record, scan } from './audio'
 import { advise, analyze, formatTime } from './analysis'
 import { VoiceSetup } from './VoiceSetup'
@@ -20,11 +26,12 @@ import { practiceTip } from './fit'
 import Stage from './Stage'
 import type { StagePhase } from './Stage'
 import './app.css'
+import './lyrics.css'
 
 const study = playStudy()
 const pages = { Studio:AudioLines, Library:BookOpen, Progress:ChartNoAxesColumn }
 type Page = keyof typeof pages
-type Dialog = 'Add song'|'Settings'|'Edit lyrics & tempo'|'Remove song'|'Voice setup'
+type Dialog = 'Add song'|'Settings'|'Find lyrics'|'Edit lyrics & tempo'|'Remove song'|'Voice setup'
 type Take = { attempt: Attempt; pcm: Float32Array; rate: number; points: Point[] }
 const guideLabel = {written:'Piano study',gemini:'Gemini estimate',estimated:'Estimated melody',manual:'Manual guide'}
 
@@ -33,6 +40,17 @@ function Scores({metrics:m}: {metrics:Metrics}) {
   return <div className="scores">{Object.entries({Pitch:m.pitch,Timing:m.timing,Coverage:m.coverage}).map(([label,n]) =>
     <div key={label}><strong>{n===null?'—':Math.round(n)+'%'}</strong><small>{label}</small></div>
   )}</div>
+}
+
+/** Show the same progress as the studio for this library entry and current voice setting. */
+function LibraryProgress({entry,voice}:{entry:Entry;voice:VoiceSettings}) {
+  const {song,shift,drill}=practiceLesson(entry.song,entry.shift,voice)
+  const count=song.phrases.length
+  const {practiced}=lineProgress(count,lineHistory(entry,drill??shift))
+  return <div className="library-progress push">
+    <span>{practiced} of {count} lines practiced</span>
+    <small>{drill||keyLabel(shift)} · {entry.history.length} {entry.history.length===1?'take':'takes'} total</small>
+  </div>
 }
 
 /** Manage the local song library, settings and practice history across studio sessions. */
@@ -47,15 +65,16 @@ function App() {
   const [removing,setRemoving] = useState<Entry>()
   const [error,setError] = useState('')
   const [revision,reload] = useState(0)
+  const [notice,setNotice] = useState('')
   const entry = entries.find(e=>e.song.id===current)!
-  const attempts = entries.flatMap(e=>e.history.map(a=>({song:e.song,...a}))).sort((a,b)=>b.at-a.at)
+  const attempts = entries.flatMap(e=>e.history.map(a=>({song:e.song,earlier:(a.mapRevision??0)!==(e.mapRevision??0),...a}))).sort((a,b)=>b.at-a.at)
   useEffect(()=>{void window.studio.status().then(setConfig)},[])
   useEffect(()=>{
     try { localStorage.setItem('library',JSON.stringify(entries)) }
     catch { setError('Storage full. The latest changes could not be saved. Remove an unused song to free space.') }
   },[entries])
   /** Load a local reference or switch to a public video, optionally with newly prepared samples. */
-  async function open(item: Entry, samples?: Float32Array) {
+  async function open(item: Entry, samples?: Float32Array, notice='', choose=false) {
     try {
       const song = item.song
       const audio = song.kind==='demo' ? playStudy(song) : song.kind==='file' ? samples ?? await media(song.id) : undefined
@@ -63,13 +82,18 @@ function App() {
       setPcm(audio)
       setCurrent(song.id)
       setPage('Studio')
-      setDialog(undefined)
+      setNotice(notice)
+      setDialog(choose?'Find lyrics':undefined)
       reload(n=>n+1)
     } catch(e) { setError(message(e)) }
   }
   /** Replace the active song after a take or lyric edit. */
   function change(item: Entry) {
     setEntries(old=>old.map(e=>e.song.id===item.song.id ? item : e))
+  }
+  /** Apply a confirmed lyric or melody change to the active song and reset its transport. */
+  function saveLyrics(item:Entry) {
+    change(item);setNotice('');reload(n=>n+1);setDialog(undefined)
   }
   /** Save only confirmed singing measurements, or remember the choice to skip setup. */
   function saveVoice(next:VoiceSettings) {
@@ -85,7 +109,8 @@ function App() {
   /** Delete the chosen library entry and its stored reference after confirmation. */
   async function remove() {
     if (!removing) return
-    if (removing.song.kind==='file') await media(removing.song.id,null)
+    const id=removing.song.id
+    await Promise.all([media(id,null),media(id+':stereo',null),media(id+':backing',null)])
     setEntries(entries.filter(e=>e!==removing))
     if (removing===entry) {setCurrent(demo.id); setPcm(study)}
     setDialog(undefined)
@@ -107,13 +132,13 @@ function App() {
     <main className="wrap">
       {error && <div role="alert" className="warning">{error}<button onClick={()=>setError('')}><X/></button></div>}
       {page==='Studio' && <Studio key={current+revision} entry={entry} pcm={pcm} ai={config.enabled}
-        update={change} voice={voice} show={setDialog} blocked={!!dialog}/>}
+        update={change} voice={voice} show={setDialog} blocked={!!dialog} notice={notice}/>}
       {page==='Library' && <section className="browse"><h1>Your library</h1>
         <div className="panel">{entries.map(item=><div className="library row" key={item.song.id}>
           <button className="pick row" onClick={()=>open(item)}>
             <span className={'art '+(item.song.id===warmup.id?'warmup':item.song.kind)}><Music2/></span>
             <div><h3>{item.song.title}</h3><small>{item.song.artist || 'Local recording'} · {item.song.phrases.length} phrases · {clock(item.song.duration)}</small></div>
-            <span className="muted push">{item.history.length} takes</span><ChevronRight/>
+            <LibraryProgress entry={item} voice={voice}/><ChevronRight/>
           </button>
           {item.song.kind!=='demo' && <button className="icon" aria-label={'Remove '+item.song.title} onClick={()=>{setRemoving(item);setDialog('Remove song')}}><Trash2/></button>}
         </div>)}</div>
@@ -125,17 +150,22 @@ function App() {
           <summary><div><h3>{a.song.title}</h3><small>{new Date(a.at).toLocaleString()} · {modes[a.mode]} {a.mode==='full'?'':a.first+1} · {a.drill ?? keyLabel(a.shift ?? 0)} · {a.ai?'Gemini':'Local coach'}</small></div>
           <Scores metrics={a.metrics}/><ChevronRight/></summary>
           <p>{a.advice.strength} {a.advice.focus}</p><p><b>Practice</b> · {a.advice.exercise}</p>
+          {a.earlier && <p className="muted">Earlier melody or lyric timing</p>}
+          {!!a.lines?.length && <div className="history-lines">{a.lines.map(line=>
+            <div key={line.index}><b>{line.index+1} {a.earlier?'':a.song.phrases[line.index]?.text}</b>
+              <small>{line.coverage<10?'Not enough voice':lineScore(line)}</small></div>)}</div>}
         </details>)}</div>}
       </section>}
     </main>
     {dialog && <Modal title={dialog} close={dismiss}>
       {dialog==='Voice setup' && <VoiceSetup settings={voice} save={saveVoice} close={dismiss}/>}
       {dialog==='Settings' && <Preferences config={config} save={s=>{setConfig(s);setDialog(undefined)}}/>}
-      {dialog==='Add song' && <ImportSong config={config} add={(item,audio)=>{
-        setEntries(old=>[...old,item]);void open(item,audio)
+      {dialog==='Add song' && <ImportSong config={config} add={(item,audio,notice,choose)=>{
+        setEntries(old=>[...old,item]);void open(item,audio,notice,choose)
       }}/>}
-      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} save={song=>{
-        change({...entry,song});reload(n=>n+1);setDialog(undefined)
+      {dialog==='Find lyrics' && <FindLyrics entry={entry} pcm={pcm} ai={config.enabled} save={saveLyrics}/>}
+      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} save={(song,edited)=>{
+        saveLyrics(remap(entry,song,edited??entry.lyrics))
       }}/>}
       {dialog==='Remove song' && <div className="form"><p>Remove {removing?.song.title}, its local copy and practice history? Your original file stays in place.</p>
         <button className="primary" onClick={remove}>Remove from library</button></div>}
@@ -144,14 +174,17 @@ function App() {
 }
 
 /** Run one song's listen, record, review and adaptive practice loop. */
-function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
+function Studio({entry,pcm:raw,ai,voice,update,show,blocked,notice}: {
+  notice:string
   entry:Entry; pcm?:Float32Array; ai:boolean; voice:VoiceSettings; update:(item:Entry)=>void; show:(d:Dialog)=>void; blocked:boolean
 }) {
   const [keyOpen,setKeyOpen] = useState(false)
+  const [performing,setPerforming] = useState(false)
   const {shift,song,drill} = useMemo(()=>practiceLesson(entry.song,entry.shift,voice),[entry.song,entry.shift,voice])
   const practiceKey=drill ?? shift
   const {pcm,preparing,problem} = useReference(song,raw,shift)
-  const history = useMemo(()=>entry.history.filter(a=>(a.drill ?? a.shift ?? 0)===practiceKey),[entry.history,practiceKey])
+  const history = useMemo(()=>lineHistory(entry,practiceKey),[entry,practiceKey])
+  const progress=useMemo(()=>lineProgress(song.phrases.length,history),[song.phrases,history])
   const latest = history.at(-1)
   const [adaptive,setAdaptive] = useState(localStorage.getItem('adapt')!=='off')
   const [mode,setMode] = useState<Mode>(adaptive && latest ? latest.advice.nextMode : 'phrase')
@@ -175,7 +208,6 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
   const [comparing,setComparing] = useState<'guide'|'voice'>()
   const stop = useRef<(()=>void) | undefined>(undefined)
   const onVideo = useRef<((s:VideoState)=>void) | undefined>(undefined)
-  const activeRow = useRef<HTMLButtonElement>(null)
   const live = useRef(true)
   const currentKey = useRef(practiceKey)
   const video = !!song.videoId && !shift
@@ -184,7 +216,7 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
   const recording = phase==='singing' || phase==='countdown'
   const playing = phase==='listening' || phase==='replay'
   const locked = recording || !!busy || !!comparing
-  const current = Math.max(first,Math.min(last,song.phrases.findLastIndex(p=>p.start<=time+.001)))
+  const current = first+findActivePhraseIndex(song.phrases.slice(first,last+1),time)
   const tip = useMemo(()=>{
     if (!voice.profile) return
     const recent=history.findLast(a=>a.first===first && a.last===last && a.metrics.pitch!==null)
@@ -198,7 +230,6 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
   const nextLabel = plan && (plan.nextMode==='full' ? 'Full song' : modes[plan.nextMode]+' '+(plan.nextPhrase+1))
   useEffect(()=>()=>{live.current=false;stop.current?.()},[])
   useEffect(()=>{if(blocked && stop.current) halt()},[blocked])
-  useEffect(()=>{activeRow.current?.scrollIntoView({block:'nearest'})},[current,review])
   useEffect(()=>{
     currentKey.current=practiceKey
     piano.current=undefined
@@ -254,12 +285,13 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
       from=range.start;to=range.end
       setPoints(take.points)
     } else setPoints([])
-    setTime(from);setPhase(replay?'replay':'listening')
+    setReview(false);setTime(from);setPhase(replay?'replay':'listening')
     /** Reset the cursor when playback finishes or explain the failure. */
     function finish(problem?: string) {
       stop.current=undefined
       setTime(from===start || !replay ? start : from)
       setPhase(replay?'review':'idle')
+      if (replay) setReview(true)
       if(problem) setError(problem)
     }
     if(replay && take) {
@@ -289,7 +321,8 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
     try {
       const track = (await scan<Point[]>(samples)).map(p=>({...p,time:start+p.time*rate}))
       if (!live.current) return
-      const metrics = analyze(track,song,first,last)
+      const lines:LineResult[]=[]
+      const metrics = analyze(track,song,first,last,true,lines)
       metrics.voicedSeconds = Math.round(metrics.voicedSeconds / rate * 100) / 100
       if (metrics.offsetMs !== null) metrics.offsetMs = Math.round(metrics.offsetMs / rate)
       setPoints(track)
@@ -299,13 +332,13 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
         try {
           if (!pcm && !video && mapped) piano.current ??= playStudy(song,shift)
           const reference=pcm ?? (!video ? piano.current : undefined)
-          advice = await window.studio.coach({song,mode,first,last,history:history.slice(-8),metrics,rate,profile:voice.profile,shift,take:wav(samples),
+          advice = await window.studio.coach({song,mode,first,last,history:history.slice(-8),metrics,lines,rate,profile:voice.profile,shift,take:wav(samples),
             reference:reference ? wav(reference.subarray(Math.round(start*sampleRate),Math.round(end*sampleRate))) : undefined})
           usedAI=true
         } catch(e) {if (currentKey.current===practiceKey) setError('Using local feedback. '+message(e))}
       }
       if (!live.current) return
-      const result:Attempt={at:Date.now(),mode,first,last,metrics,ai:usedAI,advice,shift,drill}
+      const result:Attempt={at:Date.now(),mode,first,last,metrics,ai:usedAI,advice,shift,drill,lines,mapRevision:entry.mapRevision}
       update({...entry,history:[...entry.history,result]})
       // A retake of the voice check may have changed key while cloud coaching was pending.
       if (currentKey.current!==practiceKey) return
@@ -360,8 +393,14 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
         {(Object.keys(modes) as Mode[]).map(m=><button key={m} aria-pressed={m===mode} disabled={locked}
           onClick={()=>choose(m,m==='full'?0:current)}>{modes[m]}</button>)}
         </div>
+        <button className="karaoke-button" disabled={locked} title="Sing the whole song without recording" onClick={()=>{
+          halt();if (video) {send({action:'pause'});setReady(false)}
+          setPerforming(true)
+        }}><MicVocal/>Karaoke</button>
       </div>
     </div>
+    {performing && <Performance song={song} raw={raw} shift={shift} speed={rate} close={()=>setPerforming(false)}
+      find={()=>{setPerforming(false);show(song.kind==='demo'?'Edit lyrics & tempo':'Find lyrics')}}/>}
     {keyOpen && <Modal title="Practice key" close={()=>setKeyOpen(false)}>
       <PracticeKey song={entry.song} raw={raw} first={current} voice={voice} override={entry.shift}
         apply={next=>{update({...entry,shift:next});setKeyOpen(false)}}
@@ -416,7 +455,7 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
         </section>
       </div>
       <aside className="panel side">
-        {song.videoId && (shift!==0 ? <div className="offline"><b>Transposed piano guide</b>
+        {song.videoId && !performing && (shift!==0 ? <div className="offline"><b>Transposed piano guide</b>
           <p>The YouTube video plays in its original key. Choose Original key to hear it.</p>
         </div> : unavailable ? <div className="offline"><b>Video unavailable</b>
           <p>{mapped?'Use the piano guide to hear this melody.':'Check your connection or import a local copy.'}</p>
@@ -425,11 +464,16 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
         <div className="row sideTitle spread">
           <h3 className="row">{review && attempt?<><Mic/>Take review</>:<><ListMusic/>Lyrics</>}</h3>
           {attempt && <button className="text push" disabled={!!comparing} onClick={()=>setReview(!review)}>{review?'Lyrics':'Review'}</button>}
+          {!review && song.kind!=='demo' && <button className="text find-button" aria-label="Find lyrics" title="Find lyrics" disabled={locked}
+            onClick={()=>{halt();if(video)send({action:'pause'});show('Find lyrics')}}><Search/>{!attempt && 'Find lyrics'}</button>}
           {!review && <button className="icon" aria-label="Edit lyrics and tempo" title="Edit lyrics and tempo" disabled={locked} onClick={()=>show('Edit lyrics & tempo')}><PencilLine/></button>}
         </div>
         {review && attempt && plan ? <div className="feedback">
           <small>{attempt.ai?'Gemini':'Local coach'} · {modes[attempt.mode]} {attempt.mode==='full'?'':attempt.first+1} · {attempt.drill ?? keyLabel(attempt.shift ?? 0)}</small>
           <Scores metrics={attempt.metrics}/>
+          <button className="summary-link" disabled={!!comparing} onClick={()=>setReview(false)}>
+            <ListMusic/>{progress.practiced} of {song.phrases.length} lines practiced{progress.steady?' · '+progress.steady+' steady':''}<ChevronRight/>
+          </button>
           <h4>{attempt.metrics.coverage<15?'Recording check':'What went well'}</h4><p>{plan.strength}</p>
           <h4>Listen for</h4><p>{plan.focus}</p>
           {spot && missed && <div className="note-check">
@@ -441,12 +485,9 @@ function Studio({entry,pcm:raw,ai,voice,update,show,blocked}: {
           <h4>Next step</h4><p>{plan.reason}</p>
           <button className="ink wide" disabled={locked} onClick={()=>play(true)}>{playing?'Stop':'Replay my take'}</button>
           <button className="secondary wide" disabled={locked} onClick={()=>choose(attempt.mode,attempt.first,true)}>Practice again</button>
-        </div> : <div className="lines">{song.phrases.map((p,i)=>
-          <button key={i} disabled={locked} ref={i===current?activeRow:null} className={i===current?'line here':i>=first && i<=last?'line included':'line'}
-            onClick={()=>choose(mode==='full'?'phrase':mode,i)}>
-            <span className="num">{i===current?<AudioLines/>:String(i+1).padStart(2,'0')}</span><span>{p.text||'Phrase '+(i+1)}</span>
-            <span className="stamp">{clock(p.start)}</span>
-          </button>)}</div>}
+        </div> : <LyricsPanel song={song} info={entry.lyrics} notice={notice} progress={progress}
+          current={current} first={first} last={last} time={time} locked={locked} following={playing||recording}
+          select={(i,solo)=>choose(solo||mode==='full'?'phrase':mode,i)}/>}
       </aside>
     </div>
   </>
