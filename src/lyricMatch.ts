@@ -8,11 +8,25 @@ const REMIX_CORE =
 const VER_SUFFIX =
   /^(?:(?:live(?:\s+(?:at|in|from|on|@|ver(?:sion)?|session|\d{4})\b.*)?|unplugged|acoustic(?:\s+(?:ver(?:sion)?|cover|live|session|mix)\b.*)?|remix(?:ed)?|rmx|cover(?:\s+(?:by|ver(?:sion)?)\b.*)?|tribute\b.*|karaoke\b.*|instrumental\b.*|off\s*vocal|demo|radio\s+edit|tv\s+size|bonus\s+track|explicit|clean|reprise|part\s*\d+|pt\.?\s*\d+|(?:feat\.?|ft\.?|featuring)\s+.+|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+ver(?:sion)?)?|(?:album|single|original|short|full|extended|piano|orchestral)\s+(?:ver(?:sion)?\.?|edit|mix|cover)|ライブ.*|ライヴ.*|现场.*|現場.*|翻唱.*|カバー.*|伴奏.*)|(?:[^\s-]+\s+){1,2}(?:remix|rmx|cover|version|ver\.?|edit|mix|remaster(?:ed)?|instrumental|karaoke|unplugged))$/i
 const BRACKETS = /\(([^()]+)\)|\[([^\[\]]+)\]|【([^【】]+)】|（([^（）]+)）|［([^［］]+)］/g
+const HAN_FOLD: Record<string, string> = {
+  愛:'爱',盡:'尽',頭:'头',張:'张',學:'学',劉:'刘',陳:'陈',倫:'伦',傑:'杰',鄧:'邓',蘇:'苏',綠:'绿',
+  樂:'乐',團:'团',隊:'队',風:'风',雲:'云',電:'电',夢:'梦',戀:'恋',傷:'伤',淚:'泪',離:'离',別:'别',
+  過:'过',後:'后',裡:'里',妳:'你',為:'为',爲:'为',著:'着',說:'说',話:'话',時:'时',間:'间',歲:'岁',
+  國:'国',語:'语',粵:'粤',現:'现',場:'场',選:'选',專:'专',輯:'辑',藍:'蓝',紅:'红',黃:'黄',雙:'双',
+  飛:'飞',鳥:'鸟',魚:'鱼',島:'岛',鄉:'乡',橋:'桥',門:'门',開:'开',關:'关',聽:'听',見:'见',問:'问',
+  讓:'让',將:'将',兒:'儿',試:'试',變:'变',無:'无',絲:'丝',牽:'牵',掛:'挂',獨:'独',種:'种',託:'托',
+  滿:'满',寧:'宁',靜:'静',憶:'忆',處:'处',許:'许',該:'该',漣:'涟',擁:'拥',應:'应',鎖:'锁',脫:'脱',
+  聲:'声',視:'视',頻:'频',華:'华',東:'东',長:'长',遠:'远',輕:'轻',點:'点',線:'线',邊:'边',際:'际',
+  陽:'阳',陰:'阴',曉:'晓',樹:'树',葉:'叶',會:'会',來:'来',對:'对',們:'们',從:'从',這:'这',個:'个',
+  還:'还',沒:'没',給:'给',買:'买',賣:'卖',寫:'写',讀:'读',畫:'画',書:'书',萬:'万',億:'亿',號:'号',
+  當:'当',經:'经',動:'动',體:'体',發:'发',實:'实',氣:'气',機:'机',車:'车',馬:'马',龍:'龙',鳳:'凤',
+}
 
-/** Normalize text `s` for Unicode-safe comparison while preserving Japanese kana voicing. */
+/** Normalize text `s` for Unicode-safe comparison while preserving Japanese kana voicing and folding Trad/Simp Han. */
 const norm = (s: string): string =>
   s
     .normalize('NFKC')
+    .replace(/[\u3400-\u9fff]/g, (ch) => HAN_FOLD[ch] ?? ch)
     .replace(/[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]+/g, (w) =>
       w.normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
     )
@@ -213,6 +227,76 @@ export function inferSong(label: string, artist?: string): { title: string; arti
   }
   return { title: unwrap(s), artist: given }
 }
+/** Score timed-lyric completeness, phrase granularity, and instrumental markers to break metadata ties cleanly. */
+function lyricQualityBonus(cand: LyricCandidate, refDur: number): number {
+  if (cand.timing === 'plain' || (!cand.lyrics && !cand.lines?.length)) return 0
+  const events: { start: number; text: string }[] = []
+  if (cand.lines?.length) {
+    for (let i = 0; i < cand.lines.length; i++) {
+      const line = cand.lines[i]!
+      events.push({ start: line.start, text: line.text.trim() })
+      const next = cand.lines[i + 1]
+      if (line.end !== undefined && (!next || next.start > line.end + 0.25)) {
+        events.push({ start: line.end, text: '' })
+      }
+    }
+  } else if (cand.lyrics) {
+    const stamp = /^\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]\s*/
+    const offset = Number(cand.lyrics.match(/^\s*\[offset:\s*([+-]?\d+)\]/im)?.[1] ?? 0) / 1000
+    for (let raw of cand.lyrics.split(/\r\n?|\n/)) {
+      raw = raw.trim()
+      if (!raw || /^\[[a-z]+:/i.test(raw)) continue
+      const starts: number[] = []
+      let m: RegExpExecArray | null
+      while ((m = stamp.exec(raw))) {
+        const secs = Number(m[2]!.replace(':', '.'))
+        if (secs >= 60) return -1.5
+        starts.push(Math.max(0, Number(m[1]) * 60 + secs - offset))
+        raw = raw.slice(m[0].length)
+      }
+      if (!starts.length) continue
+      const text = raw.replace(/<\d+:\d{1,2}(?:[.:]\d+)?>/g, '').trim()
+      for (const start of starts) events.push({ start, text })
+    }
+  }
+  if (!events.length) return 0
+  events.sort((a, b) => a.start - b.start)
+  const isBreak = (t: string) => !t || /^(?:[🎵🎶♪♫\s]+|\[?instrumental\]?)$/i.test(t)
+  const sung: { start: number; text: string; idx: number }[] = []
+  let breakCount = 0
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i]!
+    if (isBreak(ev.text)) breakCount++
+    else sung.push({ start: ev.start, text: ev.text, idx: i })
+  }
+  if (!sung.length || (refDur > 0 && sung[sung.length - 1]!.start >= refDur + 2)) return -1.5
+
+  let activeSec = 0
+  const units: number[] = []
+  let mergedCount = 0
+  for (const s of sung) {
+    const nextStart = events[s.idx + 1]?.start ?? Math.max(s.start + 4, refDur)
+    activeSec += Math.min(8, Math.max(0, nextStart - s.start))
+    const cjk = s.text.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g)?.length ?? 0
+    const latin = s.text
+      .replace(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean).length
+    units.push(cjk + latin)
+    if (cjk >= 12 && /[\u3400-\u9fff]\s+[\u3400-\u9fff]/.test(s.text)) mergedCount++
+  }
+  units.sort((a, b) => a - b)
+  const median = units[Math.floor(units.length / 2)] ?? 0
+  const covBonus = refDur > 0
+    ? 1.35 * Math.min(1, activeSec / Math.max(20, refDur * 0.52))
+    : Math.min(0.8, sung.length * 0.02)
+  const sparsePenalty = refDur >= 90 && sung.length / (refDur / 60) < 4.5 ? -0.8 : 0
+  const granBonus = median >= 4 && median <= 13 ? 0.65 : 0
+  const mergedPenalty = mergedCount / sung.length >= 0.35 ? -0.45 : 0
+  const breakBonus = breakCount > 0 ? 0.4 : 0
+  return Math.max(-1.5, Math.min(2.4, covBonus + sparsePenalty + granBonus + mergedPenalty + breakBonus))
+}
 /** Rank `candidates` for `query` by artist, title, version, duration, and sync; set `automatic` only when confident. */
 export function rankLyrics<T extends LyricCandidate>(
   query: LyricQuery,
@@ -265,7 +349,8 @@ export function rankLyrics<T extends LyricCandidate>(
         (sameVer ? 15 : -15) +
         (exactTitle && q.rawTitle === c.rawTitle ? 1 : 0) +
         (!qDur || !cDur ? 0 : nearDur ? 15 - 3 * (diff / tol) : Math.max(-10, 6 - (diff - tol) * 0.5)) +
-        (cand.timing === 'word' ? 10 : cand.timing === 'line' ? 6 : 0)
+        (cand.timing === 'word' ? 10 : cand.timing === 'line' ? 6 : 0) +
+        lyricQualityBonus(cand, qDur || cDur)
       return {
         cand,
         score,

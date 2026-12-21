@@ -24,6 +24,9 @@
 .line .cantabile-stage__token,.line .cantabile-stage__token-base {color:#572e32;text-shadow:none}
 .line .cantabile-stage__token--sung,.line .cantabile-stage__token-fill {color:#bd3f25;text-shadow:none}
 .line .cantabile-stage__token--sweeping {box-shadow:0 2px #f4b198}
+.line .cantabile-stage__token--sweeping[data-sub] {box-shadow:none}
+.line .cantabile-stage__token[data-sub]::after {height:2px;bottom:-0.12em;background:rgba(189,63,37,.42)}
+.line .cantabile-stage__token--sung[data-sub]::after,.line .cantabile-stage__token--sweeping[data-sub]::after {background:#bd3f25}
 .line-fill {position:absolute;left:12px;right:12px;bottom:5px;height:3px;border-radius:6px;background:#f8dbce;overflow:hidden}
 .line-fill span {display:block;height:100%;border-radius:inherit;background:var(--coral);transform-origin:left}
 .summary-link {margin:0 0 3px;font-size:13px;gap:7px;justify-content:flex-start;width:100%;background:#f6f3fc;color:#6e509f;padding:11px 12px;border-radius:10px}

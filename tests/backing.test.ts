@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { accompaniment, addMelody, blockSize, splitBacking } from '../src/backing'
-import { findActivePhraseIndex, lyricProgress } from '../src/Karaoke'
-import type { Phrase } from '../src/types'
+import { findActivePhraseIndex, hasQuickSubdivision, lyricProgress, phraseSubdivisions } from '../src/Karaoke'
+import { verifiedAutoOffset, withVocalCues } from '../src/lyrics'
+import type { Phrase, Song } from '../src/types'
 
 describe('backing audio helpers', () => {
   it('sums drums, bass, and other stems while excluding the vocal stem', () => {
@@ -134,5 +135,127 @@ describe('karaoke lyric timing', () => {
     // Without notes, a 14s phrase with 10 chars at 120 BPM caps active sweep instead of dragging across the break.
     const longGap: Phrase = { start: 0, end: 14, text: 'Hello sky!', notes: [] }
     assert.equal(lyricProgress(longGap, 4.0, 120), 1)
+  })
+
+  it('rejects pitch-masked late-onset notes and clips trailing guitar-solo notes on long unclosed lines', () => {
+    // Pitch tracker missed the first 3.2s of singing in a rock mix: must not stay frozen at 0%.
+    const masked: Phrase = {
+      start: 62.33,
+      end: 68.92,
+      text: '那裡湖面總是澄清 那裡空氣充滿寧靜',
+      notes: [
+        { start: 65.52, end: 65.72, midi: 60 },
+        { start: 67.2, end: 67.4, midi: 62 },
+        { start: 68.74, end: 68.92, midi: 60 },
+      ],
+    }
+    const midMasked = lyricProgress(masked, 64.5, 136)
+    assert.ok(midMasked > 0.25 && midMasked < 0.5, `expected smooth sweep instead of 0% freeze, got ${midMasked}`)
+
+    // Unclosed line followed by a 90s guitar solo full of pitched guitar notes: must finish singing in ~5-8s.
+    const soloNotes = [
+      { start: 143.9, end: 145.6, midi: 64 },
+      { start: 146.0, end: 148.2, midi: 62 },
+      ...Array.from({ length: 40 }, (_, i) => ({ start: 152 + i * 2, end: 153 + i * 2, midi: 67 })),
+    ]
+    const soloPhrase: Phrase = {
+      start: 143.65,
+      end: 237.84,
+      text: '只是心中枷鎖 該如何才能解脫',
+      notes: soloNotes,
+    }
+    assert.equal(lyricProgress(soloPhrase, 149.0, 136), 1)
+  })
+
+  it('derives audio-envelope syllable cues with clause breath pauses and skips flat synthetic tones', () => {
+    const sr = 16000
+    const pcm = new Float32Array(sr * 10)
+    // Two vocal clauses [1.4..3.2] and [3.8..5.6] separated by a 0.6s breath pause inside [1.0..7.0].
+    for (const [a, b] of [[1.4, 3.2], [3.8, 5.6]]) {
+      for (let i = Math.round(a * sr); i < Math.round(b * sr); i++) {
+        const t = i / sr
+        pcm[i] = 0.25 * (Math.sin(2 * Math.PI * 520 * t) + 0.5 * Math.sin(2 * Math.PI * 1040 * t))
+      }
+    }
+    const baseSong: Song = {
+      id: 'cue-test',
+      kind: 'file',
+      title: 'Test',
+      artist: 'Singer',
+      bpm: 120,
+      duration: 10,
+      phrases: [{ start: 1.0, end: 7.0, text: '讓我將妳心兒摘下 試著將它慢慢溶化', notes: [] }],
+    }
+    const synced = withVocalCues(baseSong, pcm, true, sr)
+    const p = synced.phrases[0]!
+    assert.ok(p.cues && p.cues.length === 16, `expected 16 CJK syllable cues, got ${p.cues?.length}`)
+    assert.ok(p.cues![0]!.start >= 1.3 && p.cues![0]!.start <= 1.5, `expected singStart near 1.4s, got ${p.cues![0]!.start}`)
+    assert.ok(p.singEnd !== undefined && p.singEnd >= 5.5 && p.singEnd <= 5.8, `expected singEnd near 5.6s, got ${p.singEnd}`)
+    // Verify the clause space keeps trailing whitespace on token 7 and pauses across [3.2..3.8].
+    assert.ok(p.cues![7]!.text.endsWith(' '))
+    assert.ok(p.cues![8]!.start - p.cues![7]!.end >= 0.25, 'expected silent breath gap between clauses')
+    assert.equal(lyricProgress(p, 1.1, 120), 0)
+    assert.equal(lyricProgress(p, 3.5, 120), 0.5)
+    assert.equal(lyricProgress(p, 5.8, 120), 1)
+
+    // Flat constant-amplitude sine tone must NOT get synthetic cues.
+    const flat = Float32Array.from({ length: sr * 8 }, (_, i) => 0.24 * Math.sin(2 * Math.PI * 440 * i / sr))
+    const flatSong = withVocalCues({ ...baseSong, duration: 8, phrases: [{ start: 0, end: 8, text: 'Hold steady', notes: [] }] }, flat, false, sr)
+    assert.equal(flatSong.phrases[0]!.cues, undefined)
+  })
+
+  it('groups rapid 2-character-per-beat phrases into 1-beat Jianpu brackets and ignores steady 1-beat phrases', () => {
+    // 6 CJK chars in 1.35s at 136 BPM (beat = 0.441s -> 0.225s/char ≈ 2 chars/beat) => 3 pairs: [只是] [心中] [枷鎖].
+    const fast: Phrase = {
+      start: 0,
+      end: 1.35,
+      text: '只是心中枷鎖',
+      notes: [],
+      cues: Array.from('只是心中枷鎖').map((text, i) => ({ text, start: i * 0.225, end: (i + 1) * 0.225 })),
+    }
+    const fastSub = phraseSubdivisions(fast, 136)
+    assert.equal(hasQuickSubdivision(fast, 136), true)
+    assert.deepEqual(
+      fastSub.map(r => [r.sub, r.groupStart, r.groupEnd]),
+      [
+        [1, true, false],
+        [1, false, true],
+        [1, true, false],
+        [1, false, true],
+        [1, true, false],
+        [1, false, true],
+      ],
+    )
+
+    // Steady 1-char-per-beat phrase (0.45s/char at 136 BPM) => zero sub-beat beams.
+    const steady: Phrase = {
+      start: 0,
+      end: 3.6,
+      text: '那裡湖面總是澄清',
+      notes: [],
+      cues: Array.from('那裡湖面總是澄清').map((text, i) => ({ text, start: i * 0.45, end: (i + 1) * 0.45 })),
+    }
+    assert.equal(hasQuickSubdivision(steady, 136), false)
+    assert.ok(phraseSubdivisions(steady, 136).every(r => r.sub === 0))
+  })
+
+  it('only returns a non-zero verifiedAutoOffset when a shifted 6+ line recording clearly beats zero offset', () => {
+    const sr = 16000
+    const lines = Array.from({ length: 6 }, (_, i) => ({ start: 0.5 + i * 2.0, text: `Line number ${i + 1}` }))
+    const makeTrack = (shift: number) => {
+      const pcm = new Float32Array(sr * 18)
+      for (const l of lines) {
+        const s0 = Math.round((l.start + shift) * sr), s1 = Math.round((l.start + shift + 1.1) * sr)
+        for (let i = s0; i < s1 && i < pcm.length; i++) {
+          const t = i / sr
+          pcm[i] = 0.3 * (Math.sin(2 * Math.PI * 440 * t) + 0.45 * Math.sin(2 * Math.PI * 880 * t))
+        }
+      }
+      return pcm
+    }
+    const shifted = verifiedAutoOffset(makeTrack(2.2), lines, sr)
+    assert.ok(Math.abs(shifted - 2.2) <= 0.15, `expected verified shift near +2.2s, got ${shifted}`)
+    assert.equal(verifiedAutoOffset(makeTrack(0), lines, sr), 0)
+    assert.equal(verifiedAutoOffset(new Float32Array(sr * 18), lines, sr), 0)
   })
 })

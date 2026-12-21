@@ -29,6 +29,7 @@ dialog.performance {
 .performance-options button:hover:not(:disabled),.performance-speed button:hover:not(:disabled) {background:#5a4878;color:white}
 .performance-options button:disabled {opacity:.7}
 .performance-options button[aria-pressed=true] svg {color:#b64533}
+.performance-prep {display:inline-flex;align-items:center;gap:7px;padding:9px 14px;border-radius:28px;border:1px solid #ffffff1f;background:#241c3580;color:#e2d8ee;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .performance-note {min-height:30px;color:#e2d8ee;text-align:center;font-size:13px;padding:8px 0 4px}
 .performance-note [role=alert] {color:#ffd0a9}
 .performance-note button {margin-left:9px;color:#ffcca9;text-decoration:underline}
@@ -51,6 +52,7 @@ dialog.performance {
 @media(max-width:1150px){
   .karaoke-button {padding-inline:12px}
   .performance-options button {padding:8px 12px;font-size:13px}
+  .performance-prep {padding:7px 11px;font-size:12px}
   .performance-bar input[type=range] {width:76px}
   .performance-volumes {gap:10px}
 }

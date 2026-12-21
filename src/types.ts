@@ -1,9 +1,9 @@
 export interface Note { start: number; end: number; midi: number }
-export interface Phrase { start: number; end: number; text: string; notes: Note[]; words?: LyricWord[] }
+export interface Phrase { start: number; end: number; text: string; notes: Note[]; words?: LyricWord[]; cues?: LyricWord[]; singEnd?: number }
 export interface LyricQuery { title:string; artist:string; duration:number }
 export interface LyricCandidate {
   id:number; trackName:string; artistName:string; albumName:string; duration:number
-  timing:'word'|'line'|'plain'
+  timing:'word'|'line'|'plain'; lyrics?:string; lines?:LyricLine[]
 }
 export interface LyricWord { start:number; end:number; text:string }
 export interface LyricLine { start:number; end?:number; text:string; words?:LyricWord[] }

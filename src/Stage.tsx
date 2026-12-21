@@ -889,7 +889,7 @@ export default function Stage({ song, first, last, time, points, phase, count, o
   const comingText = comingPhrase?.text ?? '';
   const isCjk = ANY_CJK_RE.test(currentText);
   const statusMeta = getStatusMeta(phase, count);
-  const entry = currentPhrase?.words?.[0]?.start ?? currentPhrase?.notes[0]?.start ?? currentPhrase?.start;
+  const entry = currentPhrase?.words?.[0]?.start ?? currentPhrase?.cues?.[0]?.start ?? currentPhrase?.notes[0]?.start ?? currentPhrase?.start;
   if (entry > safeTime && (phase === 'singing' || phase === 'listening')) {
     const beats = Math.ceil((entry - safeTime) * song.bpm / 60);
     statusMeta.label = `Entry in ${beats} ${beats === 1 ? 'beat' : 'beats'}`;
@@ -1242,7 +1242,7 @@ export default function Stage({ song, first, last, time, points, phase, count, o
               .join(' ')}
           >
             {currentPhrase && currentText ? (
-              <Karaoke phrase={currentPhrase} time={safeTime}/>
+              <Karaoke phrase={currentPhrase} time={safeTime} bpm={song.bpm}/>
             ) : (
               <span className="cantabile-stage__lyric-rest" aria-hidden="true">
                 {activePhrases.length > 0 ? '♪' : ''}

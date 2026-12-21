@@ -3,17 +3,23 @@ import type { Phrase } from './types'
 
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 export const ANY_CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+const ANY_CJK_GLOBAL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
 const CJK_PUNCT_RE = /[，。！？、；：」』】）》…]/;
 const TRAILING_LATIN_PUNCT_RE = /^[,.;:!?]$/;
-interface LyricToken {
+export interface LyricToken {
   text: string;
   isSpace: boolean;
   start: number;
   end: number;
 }
+export interface TokenRhythm {
+  sub: 0 | 1 | 2;
+  groupStart: boolean;
+  groupEnd: boolean;
+}
 
 /** Tokenizes a lyric into weighted karaoke units that preserve Latin word kerning and CJK character wrapping. */
-function tokenizeLyric(text: string): { tokens: LyricToken[]; totalWeight: number; isCjk: boolean } {
+export function tokenizeLyric(text: string): { tokens: LyricToken[]; totalWeight: number; isCjk: boolean } {
   const trimmed = text.trim();
   if (!trimmed) return { tokens: [], totalWeight: 0, isCjk: false };
 
@@ -36,7 +42,12 @@ function tokenizeLyric(text: string): { tokens: LyricToken[]; totalWeight: numbe
       flushWord();
       const prev = raw[raw.length - 1];
       if (prev && !prev.isSpace) {
-        raw.push({ text: ' ', isSpace: true, weight: 0.35 });
+        let nextNonSpace = '';
+        for (let k = i + 1; k < chars.length; k += 1) {
+          if (chars[k] && !/\s/.test(chars[k]!)) { nextNonSpace = chars[k]!; break; }
+        }
+        const cjkBreak = CJK_CHAR_RE.test(prev.text.slice(-1)) && CJK_CHAR_RE.test(nextNonSpace);
+        raw.push({ text: ' ', isSpace: true, weight: cjkBreak ? 0.85 : 0.35 });
       }
     } else if (CJK_CHAR_RE.test(ch)) {
       flushWord();
@@ -86,52 +97,221 @@ export function findActivePhraseIndex(phrases:readonly Phrase[], time:number) {
   return next && time >= end+Math.min(.35,(next.start-end)*.35) ? index+1 : index
 }
 
-/** Measure how far the singer is through this phrase at transport time, pausing in rests and using voiced duration. */
+/** Estimate expected and maximum sung duration for a lyric line from syllable units and tempo. */
+export function expectedPhraseSpan(text:string, bpm?:number) {
+  const trimmed=text.trim()
+  const cjk=trimmed.match(ANY_CJK_GLOBAL_RE)?.length ?? 0
+  const latinWords=trimmed.replace(ANY_CJK_GLOBAL_RE,' ').trim().split(/\s+/).filter(Boolean)
+  const units=cjk+latinWords.reduce((sum,w)=>sum+Math.max(1,Math.round(w.length/3.2)),0)
+  const breaks=trimmed ? Math.max(0,trimmed.split(/\s+/).length-1) : 0
+  const tempo=bpm && Number.isFinite(bpm) && bpm>0 ? Math.min(200,Math.max(50,bpm)) : 108
+  const beatSec=60/tempo
+  const unitSec=Math.min(.48,Math.max(.30,beatSec*.58))
+  const expected=Math.max(2.2,units*unitSec+breaks*.45)
+  const max=Math.max(5.2,expected*1.45+1.8)
+  return {units,expected,max}
+}
+
+/** Measure how far the singer is through this phrase at transport time, pausing in rests and guarding against sparse or instrumental notes. */
 export function lyricProgress(phrase:Phrase, time:number, bpm?:number) {
-  if (phrase.words?.length) {
-    const i=phrase.words.findLastIndex(w=>w.start<=time)
+  const words=phrase.words?.length ? phrase.words : phrase.cues
+  if (words?.length) {
+    const i=words.findLastIndex(w=>w.start<=time)
     if (i<0) return 0
-    const {start,end}=phrase.words[i]
-    return (i+Math.min(1,(time-start)/Math.max(.001,end-start)))/phrase.words.length
+    const {start,end}=words[i]
+    return (i+Math.min(1,(time-start)/Math.max(.001,end-start)))/words.length
   }
+  const rawSpan=phrase.end-phrase.start
+  const {units,expected,max}=expectedPhraseSpan(phrase.text,bpm)
   if (phrase.notes.length) {
+    const cutoff=phrase.start+max
+    const clipped:{start:number;end:number}[]=[]
     let total=0, sung=0
     for (const n of phrase.notes) {
-      const dur=Math.max(0,n.end-n.start)
+      if (n.end<=phrase.start || n.start>=cutoff) continue
+      const start=Math.max(phrase.start,n.start), end=Math.min(cutoff,n.end)
+      if (end<=start) continue
+      const prev=clipped[clipped.length-1]
+      if (prev && start-prev.end>=1.5 && prev.end-phrase.start>=expected*.65) break
+      clipped.push({start,end})
+      const dur=end-start
       total+=dur
-      if (time>=n.end) sung+=dur
-      else if (time>n.start) sung+=time-n.start
+      if (time>=end) sung+=dur
+      else if (time>start) sung+=time-start
     }
-    if (total>0) return sung/total
+    if (clipped.length && total>0) {
+      const leadOk=clipped[0].start-phrase.start<=1.25
+      const activeTarget=Math.min(Math.max(.5,rawSpan),expected)
+      const durOk=total>=Math.min(activeTarget*.30,Math.max(.25,units*.16))
+      const spanOk=units<5 || (clipped[clipped.length-1].end-clipped[0].start)>=activeTarget*.45
+      if (leadOk && durOk && spanOk) return sung/total
+    }
   }
   if (time<=phrase.start) return 0
-  const rawSpan=phrase.end-phrase.start
-  const chars=Array.from(phrase.text.trim()).length
-  const capped=bpm && rawSpan>8 && chars ? Math.max(3,chars*(60/Math.max(50,bpm))*.35) : rawSpan
-  const span=Math.max(.001,Math.min(rawSpan,capped))
-  return Math.min(1,(time-phrase.start)/span)
+  const span=phrase.singEnd!==undefined && phrase.singEnd>phrase.start+.2
+    ? Math.min(rawSpan,phrase.singEnd-phrase.start)
+    : rawSpan>Math.max(8,expected*1.6) ? Math.min(rawSpan,expected) : rawSpan
+  return Math.min(1,(time-phrase.start)/Math.max(.001,span))
 }
 
-/** Use the recording's timed words when available. Otherwise estimate their lengths from the written line. */
+/** Use the recording's timed words or derived vocal cues when available. Otherwise estimate lengths from the written line. */
 function unitsFor(phrase:Phrase): LyricToken[] {
-  if (!phrase.words?.length) return tokenizeLyric(phrase.text).tokens
-  return phrase.words.map(({text},i,words)=>({text,isSpace:!text.trim(),start:i/words.length,end:(i+1)/words.length}))
+  const words=phrase.words?.length ? phrase.words : phrase.cues
+  if (!words?.length) return tokenizeLyric(phrase.text).tokens
+  return words.map(({text},i,list)=>({text,isSpace:!text.trim(),start:i/list.length,end:(i+1)/list.length}))
 }
 
-/** Sweep the current phrase at the shared song clock in both the pitch view and lyric list. */
-export function Karaoke({phrase,time,bpm}:{phrase:Phrase;time:number;bpm?:number}) {
+/** Estimate syllable count for one CJK or Latin lyric token. */
+function syllableCount(text:string) {
+  const trimmed=text.trim()
+  if (!trimmed) return 0
+  const cjk=trimmed.match(ANY_CJK_GLOBAL_RE)?.length ?? 0
+  const latinWords=trimmed.replace(ANY_CJK_GLOBAL_RE,' ').trim().split(/\s+/).filter(Boolean)
+  let latin=0
+  for (const raw of latinWords) {
+    const w=raw.toLowerCase().replace(/[^a-z]/g,'')
+    if (!w) continue
+    if (w.length<=3) { latin+=1; continue }
+    const cleaned=w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/,'').replace(/^y/,'')
+    latin+=Math.max(1,cleaned.match(/[aeiouy]{1,2}/g)?.length ?? 1)
+  }
+  return Math.max(1,cjk+latin)
+}
+
+/** Detect sub-beat rapid clusters (e.g. 2+ characters per beat) and group them into 1-beat Jianpu brackets. */
+export function phraseSubdivisions(phrase:Phrase, bpm?:number):TokenRhythm[] {
+  const tokens=unitsFor(phrase)
+  const out:TokenRhythm[]=tokens.map(()=>({sub:0,groupStart:false,groupEnd:false}))
+  if (!tokens.length || !phrase.text.trim()) return out
+  const tempo=bpm && Number.isFinite(bpm) && bpm>0 ? Math.min(200,Math.max(50,bpm)) : 108
+  const beatSec=60/tempo
+  const words=phrase.words?.length ? phrase.words : phrase.cues
+  const hasTimed=Boolean(words && words.length===tokens.length)
+  const activeSpan=phrase.singEnd!==undefined && phrase.singEnd>phrase.start+.2
+    ? phrase.singEnd-phrase.start
+    : Math.min(Math.max(.2,phrase.end-phrase.start),expectedPhraseSpan(phrase.text,bpm).expected*1.2)
+
+  const starts=new Float64Array(tokens.length)
+  const ends=new Float64Array(tokens.length)
+  const syl=new Int16Array(tokens.length)
+  const dur=new Float64Array(tokens.length)
+  for (let i=0;i<tokens.length;i++) {
+    const tok=tokens[i]!
+    if (hasTimed) {
+      starts[i]=words![i]!.start
+      ends[i]=words![i]!.end
+    } else {
+      starts[i]=phrase.start+tok.start*activeSpan
+      ends[i]=phrase.start+tok.end*activeSpan
+    }
+    syl[i]=tok.isSpace ? 0 : syllableCount(tok.text)
+    dur[i]=Math.max(.04,ends[i]!-starts[i]!)
+  }
+
+  /** Return true when token `prevIdx` and `nextIdx` belong to the same continuous clause without a rest or CJK space. */
+  const contiguous=(prevIdx:number, nextIdx:number)=>{
+    if (nextIdx!==prevIdx+1) return false
+    const prev=tokens[prevIdx]!, next=tokens[nextIdx]!
+    if (prev.isSpace || next.isSpace) return false
+    if (ANY_CJK_RE.test(prev.text) && /\s$/.test(prev.text)) return false
+    if (ANY_CJK_RE.test(next.text) && /^\s/.test(next.text)) return false
+    return starts[nextIdx]!-ends[prevIdx]! < .14
+  }
+
+  const rawSub=new Uint8Array(tokens.length)
+  for (let i=0;i<tokens.length;i++) {
+    if (!syl[i]) continue
+    const perSyl=dur[i]!/syl[i]!
+    if ((syl[i]!>=3 && perSyl<=beatSec*.50) || (syl[i]!>=2 && dur[i]!<=beatSec*.45)) {
+      rawSub[i]=perSyl<=beatSec*.35 ? 2 : 1
+    }
+    if (i+1<tokens.length && contiguous(i,i+1) && syl[i+1]!) {
+      const p0=dur[i]!/syl[i]!, p1=dur[i+1]!/syl[i+1]!
+      const gap=Math.max(0,starts[i+1]!-ends[i]!)
+      const pairPerSyl=(dur[i]!+gap+dur[i+1]!)/(syl[i]!+syl[i+1]!)
+      if (p0<=beatSec*.68 && p1<=beatSec*.68 && pairPerSyl<=beatSec*.61) {
+        const level=pairPerSyl<=beatSec*.35 ? 2 : 1
+        rawSub[i]=Math.max(rawSub[i]!,level)
+        rawSub[i+1]=Math.max(rawSub[i+1]!,level)
+      }
+    }
+  }
+
+  // Group contiguous rapid runs into 1-beat brackets (2-char pairs for eighth-notes, up to 3-4 for triplets/sixteenths).
+  let i=0
+  while (i<tokens.length) {
+    if (!rawSub[i]) { i++; continue }
+    const run=[i]
+    while (run[run.length-1]!+1<tokens.length && rawSub[run[run.length-1]!+1]! &&
+      contiguous(run[run.length-1]!,run[run.length-1]!+1) &&
+      starts[run[run.length-1]!+1]!-ends[run[run.length-1]!]! < .10) {
+      run.push(run[run.length-1]!+1)
+    }
+    i=run[run.length-1]!+1
+
+    let pos=0
+    while (pos<run.length) {
+      const startIdx=run[pos]!
+      const group=[startIdx]
+      let gSub=rawSub[startIdx]!
+      let gSyl=syl[startIdx]!
+      let gDur=dur[startIdx]!
+      pos++
+      while (pos<run.length) {
+        const nextIdx=run[pos]!
+        const nextSub=Math.max(gSub,rawSub[nextIdx]!)
+        const limit=nextSub===2 ? 4 : 2
+        const nextGap=Math.max(0,starts[nextIdx]!-ends[group[group.length-1]!]!)
+        const candSyl=gSyl+syl[nextIdx]!
+        const candDur=gDur+nextGap+dur[nextIdx]!
+        const remainingAfter=run.length-1-pos
+        const keepTriplet=remainingAfter===0 && gSyl===2 && syl[nextIdx]===1 && candDur<=beatSec*1.35
+        if (!keepTriplet && (candSyl>limit || candDur>beatSec*1.12)) break
+        group.push(nextIdx)
+        gSub=nextSub
+        gSyl=candSyl
+        gDur=candDur
+        pos++
+      }
+      // Avoid stranding an isolated 1-syllable character at the end of an odd-length rapid run.
+      if (group.length===1 && gSyl===1) continue
+      const finalSub=(gSub===2 ? 2 : 1) as 1|2
+      for (let g=0;g<group.length;g++) {
+        const idx=group[g]!
+        out[idx]={sub:finalSub,groupStart:g===0,groupEnd:g===group.length-1}
+      }
+    }
+  }
+  return out
+}
+
+/** Return true when a phrase contains rapid sub-beat clusters (2+ syllables per beat). */
+export function hasQuickSubdivision(phrase?:Phrase, bpm?:number) {
+  if (!phrase?.text.trim()) return false
+  let count=0
+  for (const r of phraseSubdivisions(phrase,bpm)) if (r.sub>0) count++
+  return count>=2
+}
+
+/** Sweep the current phrase at the shared song clock, marking rapid 1-beat clusters with Jianpu under-beams. */
+export function Karaoke({phrase,time,bpm,preview=false}:{phrase:Phrase;time:number;bpm?:number;preview?:boolean}) {
   const tokens=useMemo(()=>unitsFor(phrase),[phrase])
-  const progress=lyricProgress(phrase,time,bpm)
+  const rhythms=useMemo(()=>phraseSubdivisions(phrase,bpm),[phrase,bpm])
+  const progress=preview ? 0 : lyricProgress(phrase,time,bpm)
   return <>{tokens.map((token,i)=>{
     if (token.isSpace) return ' '
-    const sung=progress>=token.end
-    const active=!sung && progress>token.start
+    const sung=!preview && progress>=token.end
+    const active=!preview && !sung && progress>token.start
     const state=sung?'--sung':active?'--sweeping':''
     const pct=100*(progress-token.start)/(token.end-token.start)
     const mask='linear-gradient(90deg, #000 '+(pct*1.12-12)+'%, transparent '+pct*1.12+'%)'
     const text=token.text.trim()
+    const r=rhythms[i]
     return <span key={i}>{/^\s/.test(token.text)?' ':''}<span
-      className={'cantabile-stage__token'+(state?' cantabile-stage__token'+state:'')}>
+      className={'cantabile-stage__token'+(state?' cantabile-stage__token'+state:'')}
+      data-sub={r?.sub || undefined}
+      data-group-start={r?.sub && r.groupStart ? '' : undefined}
+      data-group-end={r?.sub && r.groupEnd ? '' : undefined}>
       {active?<><span className="cantabile-stage__token-base">{text}</span><span
         className="cantabile-stage__token-fill" aria-hidden="true" style={{maskImage:mask}}>{text}</span></>:text}
     </span>{/\s$/.test(token.text)?' ':''}</span>

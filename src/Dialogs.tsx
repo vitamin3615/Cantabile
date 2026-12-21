@@ -6,7 +6,7 @@ import type { Entry } from './lesson'
 import type { Lesson, LyricHit, LyricInfo, Song, Stereo } from './types'
 import { inferSong } from './lyricMatch'
 import { fileInfo, lookup } from './songInfo'
-import { autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, withGuide } from './lyrics'
+import { autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, verifiedAutoOffset, withGuide } from './lyrics'
 import type { Settings } from './bridge'
 import { Video } from './Video'
 import { decode, listen, scan } from './audio'
@@ -183,7 +183,12 @@ export function ImportSong({config,add}: {
         }
       } else if (match) {
         try {
-          song.phrases=fromHit(song,match)
+          let shift=0
+          if (pcm && match.timing==='line' && isTimed(match.lyrics)) {
+            try { shift=verifiedAutoOffset(pcm,readLrc(match.lyrics,song.duration)) } catch {}
+          }
+          try { song.phrases=fromHit(song,match,shift) }
+          catch { song.phrases=fromHit(song,match,0) }
           source={source:'LRCLIB',timing:timing(song.phrases,match.timing!=='plain')}
         } catch { notice='The matched timing does not fit this recording. Try another version.';choose=true }
       }

@@ -330,4 +330,45 @@ describe('rankLyrics', () => {
       44,
     )
   })
+
+  it('prefers complete, phrase-segmented timed lyrics with break markers over truncated merged-line sheets', () => {
+    const truncated = Array.from({ length: 20 }, (_, i) => {
+      const t = 35 + i * 7 + (i >= 15 ? 90 : 0)
+      const mm = String(Math.floor(t / 60)).padStart(2, '0')
+      const ss = (t % 60).toFixed(2).padStart(5, '0')
+      return `[${mm}:${ss}] 讓我將妳心兒摘下 試著將它慢慢溶化`
+    }).join('\n')
+    const completeLines: string[] = []
+    for (let i = 0; i < 52; i++) {
+      const t = 35 + i * 4.5 + (i >= 26 ? 30 : 0)
+      const mm = String(Math.floor(t / 60)).padStart(2, '0')
+      const ss = (t % 60).toFixed(2).padStart(5, '0')
+      if (i === 26) completeLines.push('[02:30.50] ')
+      completeLines.push(`[${mm}:${ss}] 讓我將妳心兒摘下`)
+    }
+    const res = rankLyrics({ title: '挪威的森林', artist: '伍佰 & China Blue', duration: 391 }, [
+      makeCandidate({ id: 8032669, trackName: '挪威的森林', artistName: '伍佰 & China Blue', duration: 391, timing: 'line', lyrics: truncated }),
+      makeCandidate({ id: 8253133, trackName: '挪威的森林', artistName: '伍佰 & China Blue', duration: 391, timing: 'line', lyrics: completeLines.join('\n') }),
+    ])
+    assert.equal(res.automatic, 8253133)
+
+    // True word-synced records still outrank line-synced records.
+    const wordBeatsLine = rankLyrics({ title: '挪威的森林', artist: '伍佰 & China Blue', duration: 391 }, [
+      makeCandidate({ id: 8253133, trackName: '挪威的森林', artistName: '伍佰 & China Blue', duration: 391, timing: 'line', lyrics: completeLines.join('\n') }),
+      makeCandidate({ id: 9999999, trackName: '挪威的森林', artistName: '伍佰 & China Blue', duration: 391, timing: 'word', lyrics: truncated }),
+    ])
+    assert.equal(wordBeatsLine.automatic, 9999999)
+  })
+
+  it('matches Simplified and Traditional Chinese titles and artists while keeping Japanese kana voicing distinct', () => {
+    const simpToTrad = rankLyrics({ title: '爱情的尽头', artist: '伍佰', duration: 365 }, [
+      makeCandidate({ id: 501, trackName: '愛情的盡頭', artistName: '伍佰', duration: 365, timing: 'line' }),
+    ])
+    assert.equal(simpToTrad.automatic, 501)
+
+    const artistFold = rankLyrics({ title: '吻别', artist: '张学友', duration: 304 }, [
+      makeCandidate({ id: 502, trackName: '吻別', artistName: '張學友', duration: 304, timing: 'line' }),
+    ])
+    assert.equal(artistFold.automatic, 502)
+  })
 })

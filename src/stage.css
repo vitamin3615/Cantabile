@@ -346,6 +346,50 @@
   color: #ffffff;
 }
 
+.cantabile-stage__token[data-sub] {
+  position: relative;
+  display: inline-block;
+}
+
+.cantabile-stage__token[data-sub]::after {
+  content: '';
+  position: absolute;
+  left: -0.02em;
+  right: -0.02em;
+  bottom: -0.11em;
+  height: 2.5px;
+  background: rgba(255, 206, 170, 0.56);
+  pointer-events: none;
+}
+
+.cantabile-stage__token[data-sub][data-group-start]::after {
+  left: 0.07em;
+  border-top-left-radius: 2px;
+  border-bottom-left-radius: 2px;
+}
+
+.cantabile-stage__token[data-sub][data-group-end]::after {
+  right: 0.07em;
+  border-top-right-radius: 2px;
+  border-bottom-right-radius: 2px;
+}
+
+.cantabile-stage__token[data-sub='2']::after {
+  height: 2px;
+  bottom: -0.08em;
+  box-shadow: 0 3.5px 0 rgba(255, 206, 170, 0.52);
+}
+
+.cantabile-stage__token--sung[data-sub]::after,
+.cantabile-stage__token--sweeping[data-sub]::after {
+  background: #ffbf96;
+}
+
+.cantabile-stage__token--sung[data-sub='2']::after,
+.cantabile-stage__token--sweeping[data-sub='2']::after {
+  box-shadow: 0 3.5px 0 #ffbf96;
+}
+
 .cantabile-stage__token--sung {
   color: #ffc3a0;
   text-shadow:
