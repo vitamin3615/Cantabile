@@ -245,7 +245,8 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
     const next=active[i+1]?.start ?? duration
     const chars=Math.max(1,Array.from(l.text.trim()).length)
     const win=Math.min(Math.max(.6,next-l.start),Math.min(5,Math.max(1,chars*.2)))
-    return {start:l.start,win}
+    const prevGap=i===0 ? 2 : l.start-active[i-1]!.start
+    return {start:l.start,win,hasBreak:prevGap>=1.5}
   })
   const firstStart=spans[0]!.start
   const lastStart=spans[spans.length-1]!.start
@@ -254,12 +255,17 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
     const lag=step*.05
     if (firstStart+lag<-.5 || lastStart+lag>=duration-.3) continue
     let score=0
-    for (const {start,win} of spans) {
+    for (const {start,win,hasBreak} of spans) {
       const a=Math.max(0,Math.min(frames-1,Math.round((start+lag)*20)))
       const b=Math.max(a+1,Math.min(frames,Math.round((start+lag+win)*20)))
       score+=(prefix[b]!-prefix[a]!)/(b-a)
       const peak=(onset[a]??0)+.5*((onset[a-1]??0)+(onset[a+1]??0))+.25*((onset[a-2]??0)+(onset[a+2]??0))
-      score+=2.2*peak
+      score+=2.0*Math.min(.45,peak)
+      if (hasBreak && a>=8 && a+8<=frames) {
+        const pre=(prefix[a]!-prefix[a-8]!)/8
+        const post=(prefix[a+8]!-prefix[a]!)/8
+        if (post>pre) score+=.30*(post-pre)
+      }
     }
     if (score>0) score*=1-.003*Math.abs(lag)
     if (step===0) zeroScore=score
@@ -381,10 +387,54 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
     let singEnd=winEnd
     if (isIsolatedVocal) {
       const endThresh=Math.max(.05,floor+.18*(peak-floor))
-      for (let f=f1-1;f>=minEndFrame;f--) {
-        if (env[f]!>=endThresh && env[f-1]!>=endThresh) {
-          singEnd=Math.min(winEnd,(f+2)*frameSec)
-          break
+      // Detect a deep inter-line silence gap (>= 1.05s) followed only by a short (<= 1.25s) trailing ad-lib/pickup.
+      const minGapFrames=Math.round(1.05/frameSec)
+      const minPhraseEndF=Math.max(minEndFrame,Math.round((singStart+Math.max(.55,expected*.55))/frameSec))
+      let gapCut=-1
+      let silentRun=0
+      let gapMin=Infinity
+      for (let f=minPhraseEndF;f<f1;f++) {
+        const ef=env[f]!
+        if (ef<endThresh) {
+          silentRun++
+          if (ef<gapMin) gapMin=ef
+        } else {
+          if (silentRun>=minGapFrames && gapMin<floor+.14*(peak-floor)) {
+            const gapStart=f-silentRun
+            const postSpan=(f1-f)*frameSec
+            let preSum=0, preN=0
+            for (let k=f0;k<gapStart;k++) if (env[k]!>=endThresh) { preSum+=env[k]!; preN++ }
+            let postSum=0, postN=0
+            for (let k=f;k<f1;k++) if (env[k]!>=endThresh) { postSum+=env[k]!; postN++ }
+            const preMean=preN ? preSum/preN : 0
+            const postMean=postN ? postSum/postN : 0
+            if (preN>=20 && postSpan<=1.35 && (postN<=preN*.75 || postMean<preMean*.85)) {
+              gapCut=gapStart
+              break
+            }
+          }
+          silentRun=0
+          gapMin=Infinity
+        }
+      }
+      if (gapCut>=minEndFrame) {
+        singEnd=Math.min(winEnd,(gapCut+1)*frameSec)
+      } else {
+        // Ignore a brief <= 160ms pre-next-line breath/pickup hugging winEnd when preceded by >= 240ms of silence.
+        let scanFrom=f1-1
+        let tailActive=0
+        while (scanFrom>=minEndFrame && env[scanFrom]!>=endThresh && tailActive<=8) {
+          tailActive++
+          scanFrom--
+        }
+        let preQuiet=0
+        for (let k=scanFrom;k>=minEndFrame && env[k]!<endThresh && preQuiet<12;k--) preQuiet++
+        const startBack=tailActive>0 && tailActive<=8 && preQuiet>=12 ? scanFrom : f1-1
+        for (let f=startBack;f>=minEndFrame;f--) {
+          if (env[f]!>=endThresh && env[f-1]!>=endThresh) {
+            singEnd=Math.min(winEnd,(f+2)*frameSec)
+            break
+          }
         }
       }
     } else if (p.end-p.start>max) {
@@ -416,7 +466,7 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
     }
     singEnd=Math.min(winEnd,Math.max(singStart+Math.min(.25,(winEnd-singStart)*.8),singEnd))
 
-    const rawTokens=tokenizeLyric(p.text).tokens
+    const {tokens:rawTokens,isCjk}=tokenizeLyric(p.text)
     type Unit={text:string;weight:number;syl:number}
     const clauses:Unit[][]=[]
     let curClause:Unit[]=[]
@@ -424,9 +474,14 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
       const tok=rawTokens[i]!
       if (tok.isSpace) {
         if (curClause.length) {
-          curClause[curClause.length-1]!.text+=' '
-          clauses.push(curClause)
-          curClause=[]
+          const lastUnit=curClause[curClause.length-1]!
+          lastUnit.text+=' '
+          // Split clauses on spaces for CJK (clause breaks) or after explicit clause punctuation in Latin scripts;
+          // keep ordinary Latin word spaces inside one clause so the Monotonic DP aligns every word to vocal onsets.
+          if (isCjk || /[,;:!?—–]\s$/.test(lastUnit.text)) {
+            clauses.push(curClause)
+            curClause=[]
+          }
         }
       } else {
         curClause.push({text:tok.text,weight:Math.max(.001,tok.end-tok.start),syl:Math.max(1,syllableCount(tok.text))})

@@ -588,6 +588,21 @@ describe('Gold Standard 5 — Lyric Sync, Silence-Safe autoOffset, Polyrhythmic 
     }
     const tinyOut = withVocalCues(tinySong, tinyPcm, true, sr).phrases[0]!
     if (tinyOut.singEnd !== undefined) assert.ok(tinyOut.singEnd <= 0.16 + 1e-6, `singEnd ${tinyOut.singEnd} exceeded phrase.end 0.16`)
+
+    // 4. Latin-script multi-word line runs Monotonic DP across words and trims trailing ad-lib after >= 1.05s silence.
+    const latinPcm = mkAudio([[0.15, 0.45], [0.50, 0.80], [0.85, 1.55], [3.05, 3.65]], 4.2)
+    // Make the trailing 3.05..3.65s ad-lib quieter than the main phrase.
+    for (let i = Math.round(3.05 * sr); i < Math.round(3.65 * sr); i++) latinPcm[i] = latinPcm[i]! * 0.45
+    const latinSong: Song = {
+      id: 'lat', kind: 'file', title: 'Latin', artist: 'A', bpm: 120, duration: 4.2,
+      phrases: [{ start: 0, end: 4.0, text: 'hold the light', notes: [] }],
+    }
+    const latOut = withVocalCues(latinSong, latinPcm, true, sr).phrases[0]!
+    assert.ok(latOut.singEnd !== undefined && latOut.singEnd <= 1.85, `expected trailing ad-lib trimmed <= 1.85s, got ${latOut.singEnd}`)
+    assert.equal(latOut.cues?.length, 3)
+    const lastWordDur = latOut.cues![2]!.end - latOut.cues![2]!.start
+    const firstWordDur = latOut.cues![0]!.end - latOut.cues![0]!.start
+    assert.ok(lastWordDur > firstWordDur * 1.4, `expected Latin DP to align sustained final word (${lastWordDur.toFixed(2)}s vs ${firstWordDur.toFixed(2)}s)`)
   })
 
   it('validates end-to-end metadata, bass rejection, direct vocal melody, and DP cues on real Mandarin rock MP3', async () => {
@@ -661,11 +676,15 @@ describe('Gold Standard 5 — Lyric Sync, Silence-Safe autoOffset, Polyrhythmic 
         id: 'nw', kind: 'file', title: '挪威的森林', artist: '伍佰 & China Blue', bpm: 136, duration: 22,
         phrases: [{ start: 14.13, end: 20.73, text: '看我在妳心中是否仍完美無瑕', notes: vocNotes.filter((n) => n.end > 14.13 && n.start < 20.73) }],
       }
-      const p2Cues = withVocalCues(p2Song, voc16, true, 16000).phrases[0]!.cues!
+      const p2Out = withVocalCues(p2Song, voc16, true, 16000).phrases[0]!
+      const p2Cues = p2Out.cues!
       assert.equal(p2Cues.length, 13)
       for (let i = 1; i < p2Cues.length; i++) assert.ok(p2Cues[i]!.start >= p2Cues[i - 1]!.end - 1e-6)
+      assert.ok(p2Out.singEnd !== undefined && p2Out.singEnd <= 20.25, `expected singEnd trimmed before inter-line rest, got ${p2Out.singEnd}`)
+      const durs = p2Cues.map((c) => c.end - c.start).sort((a, b) => a - b)
+      const medDur = durs[durs.length >> 1]!
       const lastDur = p2Cues[12]!.end - p2Cues[12]!.start
-      assert.ok(lastDur >= 0.95, `expected held final vowel '瑕' >= 0.95s, got ${lastDur.toFixed(2)}s`)
+      assert.ok(lastDur >= 0.55 && lastDur > medDur * 1.25, `expected held final vowel '瑕' >= 0.55s and > 1.25x median (${medDur.toFixed(2)}s), got ${lastDur.toFixed(2)}s`)
     } finally {
       await sess.release()
     }

@@ -850,7 +850,7 @@ function sliceRms(samples: Float32Array, sampleRate: number, startSec: number, e
 }
 
 /** Segments a tracked pitch contour into clean, key-aware, non-overlapping guide melody notes. */
-function segmentNotes(points: Point[], duration: number, samples?: Float32Array, sampleRate?: number): Note[] {
+function segmentNotes(points: Point[], duration: number, samples?: Float32Array, sampleRate?: number, minMidi = 35): Note[] {
   if (points.length === 0 || duration <= 0) return [];
 
   const step = estimateFrameStep(points);
@@ -982,7 +982,7 @@ function segmentNotes(points: Point[], duration: number, samples?: Float32Array,
         if (!inScale[pc] && (dur < 0.18 || Math.abs(n.center - n.midi) >= 0.22)) {
           const lo = n.midi - 1;
           const hi = n.midi + 1;
-          const loOk = inScale[((lo % 12) + 12) % 12] === 1;
+          const loOk = lo >= minMidi && inScale[((lo % 12) + 12) % 12] === 1;
           const hiOk = inScale[((hi % 12) + 12) % 12] === 1;
           if (loOk && hiOk) n.midi = Math.abs(n.center - lo) <= Math.abs(n.center - hi) ? lo : hi;
           else if (loOk) n.midi = lo;
@@ -1288,7 +1288,7 @@ export function offlineLesson(samples: Float32Array, sampleRate: number, title: 
   const duration = samples.length / sampleRate;
   const filtered = highPass2(samples, sampleRate, isIsolatedVocal ? 55 : 145);
   const points = track(filtered, sampleRate, isIsolatedVocal ? MIN_FREQ : 130);
-  const notes = segmentNotes(points, duration, samples, sampleRate);
+  const notes = segmentNotes(points, duration, samples, sampleRate, isIsolatedVocal ? 35 : 48);
   const hopSamples = Math.max(1, Math.round(sampleRate * HOP_SECONDS));
   const hopSec = hopSamples / sampleRate;
   const rmsEnv = computeRmsEnvelope(samples, hopSamples);
