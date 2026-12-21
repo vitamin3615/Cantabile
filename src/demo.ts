@@ -77,16 +77,18 @@ export function playStudy(song: Song = demo, shift = 0) {
   /** Add a piano tone at a time in seconds, with MIDI pitch, length in seconds and peak gain. */
   function piano(start: number, midi: number, length: number, gain: number) {
     const omega = 440 * 2**((midi-69)/12) * 2*Math.PI / sampleRate
+    const bright = Math.min(1, Math.max(0.35, (midi - 36) / 28))
     for(let i=0; i<length*sampleRate; i++) {
       const p = i*omega, t = i/sampleRate
       const env = gain*Math.min(1,t*60,(length-t)*9)*Math.exp(-1.35*t)
-      const wave = Math.sin(p) + .36*Math.sin(p*2.002) + .13*Math.cos(p*3.006) + .08*Math.sin(p*4.011)
+      const wave = Math.sin(p) + .36*bright*Math.sin(p*2.002) + .13*bright*Math.cos(p*3.006) + .08*bright*Math.sin(p*4.011)
       out[Math.round(start*sampleRate)+i] += env*wave
     }
   }
   const roots = [48,43,45,41,48,43,41,43,45,48,41,43,48,41,43,48]
   if (song.id === demo.id) roots.forEach((base,i) => {
-    const root = base+shift
+    // Keep left-hand roots folded into F2..E3 (MIDI 41..52) so transposed bass stays warm rather than sub-bass mud.
+    const root = 41 + (((base + shift - 41) % 12) + 12) % 12
     piano(i*3,root-12,2.8,.09)
     piano(i*3+.75,root+7,1.8,.055)
     piano(i*3+1.5,root+12,1.3,.06)

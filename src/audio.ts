@@ -39,14 +39,17 @@ export async function decode(file:File) {
   const channels=await decodeMusic(file)
   const pcm=await monoAt(channels,musicRate,sampleRate)
   const stereo=new Blob([waveBytes(channels,musicRate)],{type:'audio/wav'})
-  return {pcm,stereo}
+  return {pcm,stereo,channels}
 }
 
-/** Play a segment of PCM at a pitch-preserving speed, reporting seconds and end of playback. */
-export function listen(pcm: Float32Array, start: number, end: number, rate: number,
+/** Play a segment of mono (16 kHz) or stereo (44.1 kHz) audio at a pitch-preserving speed, reporting seconds and end. */
+export function listen(source: Float32Array | Stereo, start: number, end: number, rate: number,
   update: (seconds: number)=>void, finish: (error?: string)=>void) {
-  const clip = wav(pcm.subarray(Math.round(start*sampleRate), Math.round(end*sampleRate)))
-  const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], {type:clip.mime}))
+  const isStereo = Array.isArray(source)
+  const hz = isStereo ? musicRate : sampleRate
+  const from = Math.round(start*hz), to = Math.round(end*hz)
+  const bytes = waveBytes((isStereo ? source : [source]).map(c=>c.subarray(from,to)), hz)
+  const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], {type:'audio/wav'}))
   const audio = new Audio(url)
   audio.preservesPitch = true
   audio.playbackRate = rate

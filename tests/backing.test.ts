@@ -112,4 +112,27 @@ describe('karaoke lyric timing', () => {
     assert.equal(lyricProgress(phrases[0]!, 2.2), 1)
     assert.ok(Math.abs(lyricProgress(phrases[1]!, 5.0) - 0.5) < 1e-6)
   })
+
+  it('weights unworded phrases by voiced note duration and caps sweeps across long instrumental breaks', () => {
+    const held: Phrase = {
+      start: 0,
+      end: 10,
+      text: 'Hold on tight',
+      notes: [
+        { start: 0.5, end: 1.0, midi: 60 },
+        { start: 2.0, end: 4.5, midi: 64 },
+      ],
+    }
+    // Total voiced duration = 0.5 + 2.5 = 3.0s; before first note is 0, mid-rest pauses at 0.5/3.
+    assert.equal(lyricProgress(held, 0.2), 0)
+    assert.ok(Math.abs(lyricProgress(held, 1.5) - 0.5 / 3) < 1e-6)
+    // Halfway through the 2.5s held note (t = 3.25): (0.5 + 1.25) / 3.0 = 1.75 / 3.0.
+    assert.ok(Math.abs(lyricProgress(held, 3.25) - 1.75 / 3) < 1e-6)
+    // Finishes at 100% when the last sung note ends (4.5s), not at phrase.end (10s).
+    assert.equal(lyricProgress(held, 4.5), 1)
+
+    // Without notes, a 14s phrase with 10 chars at 120 BPM caps active sweep instead of dragging across the break.
+    const longGap: Phrase = { start: 0, end: 14, text: 'Hello sky!', notes: [] }
+    assert.equal(lyricProgress(longGap, 4.0, 120), 1)
+  })
 })

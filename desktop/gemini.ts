@@ -5,6 +5,7 @@ import type {
   CoachRequest,
   Lesson,
   LessonRequest,
+  LyricWord,
   Metrics,
   Mode,
   Note,
@@ -88,6 +89,19 @@ const LESSON_RESPONSE_SCHEMA: Record<string, unknown> = {
               required: ['start', 'end', 'midi'],
             },
           },
+          words: {
+            type: 'ARRAY',
+            description: 'Optional chronological word or CJK character timestamps inside the phrase.',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                start: { type: 'NUMBER', description: 'Word start time in absolute seconds.' },
+                end: { type: 'NUMBER', description: 'Word end time in absolute seconds.' },
+                text: { type: 'STRING', description: 'Word or token text preserving spaces.' },
+              },
+              required: ['start', 'end', 'text'],
+            },
+          },
         },
         required: ['start', 'end', 'text', 'notes'],
       },
@@ -126,6 +140,7 @@ const LESSON_SYSTEM_PROMPT = [
   '- Split the lead vocal into natural, breath-sized singable phrases (typically 2-10 seconds each).',
   '- Leave instrumental intros, interludes, rests, and outros as silent time gaps between phrases. Never invent lyrics or emit placeholder markers like "[Instrumental]" or "(Solo)".',
   '- For each phrase, transcribe the monophonic lead vocal guide notes (start, end, midi; C4 = 60, fractional MIDI allowed when accurate), strictly ordered, non-overlapping, and contained within [phrase.start, phrase.end], leaving internal rests unvoiced.',
+  '- When individual sung word or character boundaries are clear, include words (start, end, text) inside each phrase so lyric highlights follow each sung syllable.',
   '- When user-provided reference lyrics are supplied, use them to improve spelling and original-language accuracy, but ALWAYS trust what is actually sung in the audio (respect repeated choruses, omitted lines, and true timestamps).',
   '- Identify tempo (bpm) at original speed. Only name the artist if confident; otherwise use "Unknown Artist".',
   '- If no lead vocals are audible, return an empty phrases array rather than fabricating lyrics or notes.',
@@ -519,6 +534,36 @@ function normalizeNotes(rawNotes: unknown, phraseStart: number, phraseEnd: numbe
   return notes;
 }
 
+/** Validates optional chronological word timestamps inside a phrase window, falling back to undefined if malformed. */
+function normalizeWords(rawWords: unknown, phraseStart: number, phraseEnd: number, phraseText: string): LyricWord[] | undefined {
+  if (!Array.isArray(rawWords) || rawWords.length === 0 || rawWords.length > 500) return undefined;
+  const words: LyricWord[] = [];
+  for (const item of rawWords) {
+    if (!isRecord(item)) return undefined;
+    const { start: rawStart, end: rawEnd, text: rawText } = item;
+    if (
+      typeof rawStart !== 'number' || !Number.isFinite(rawStart) ||
+      typeof rawEnd !== 'number' || !Number.isFinite(rawEnd) ||
+      typeof rawText !== 'string' || !rawText.trim()
+    ) {
+      return undefined;
+    }
+    const start = roundTo(clamp(rawStart, phraseStart, phraseEnd), 3);
+    const end = roundTo(clamp(rawEnd, phraseStart, phraseEnd), 3);
+    const prev = words[words.length - 1];
+    if (end <= start || (prev && start < prev.end - 0.002)) return undefined;
+    words.push({
+      start: prev && start < prev.end ? prev.end : start,
+      end,
+      text: rawText.replace(/[\r\n\t]+/g, ' ').slice(0, 80),
+    });
+  }
+  const joined = words.map((w) => w.text).join('').replace(/\s+/g, ' ').trim();
+  const target = phraseText.replace(/\s+/g, ' ').trim();
+  if (joined.toLowerCase() !== target.toLowerCase()) return undefined;
+  return words;
+}
+
 /**
  * Validates, bounds, sorts, and normalizes a raw Gemini lesson response.
  * @param raw Parsed JSON value returned by Gemini.
@@ -573,7 +618,8 @@ function normalizeLesson(raw: unknown, request: LessonRequest): Lesson {
     const notes = normalizeNotes(item.notes, start, end);
     if (notes.length === 0) continue;
 
-    parsed.push({ start, end, text, notes });
+    const words = normalizeWords(item.words, start, end, text);
+    parsed.push({ start, end, text, notes, ...(words ? { words } : {}) });
   }
 
   parsed.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -596,6 +642,7 @@ function normalizeLesson(raw: unknown, request: LessonRequest): Lesson {
       if (trimmedPrevNotes.length > 0) {
         prev.end = phrase.start;
         prev.notes = trimmedPrevNotes;
+        if (prev.words) prev.words = normalizeWords(prev.words, prev.start, prev.end, prev.text);
         phrases.push(phrase);
         continue;
       }
@@ -604,11 +651,13 @@ function normalizeLesson(raw: unknown, request: LessonRequest): Lesson {
     if (phrase.end - prev.end >= MIN_PHRASE_SEC) {
       const shiftedNotes = normalizeNotes(phrase.notes, prev.end, phrase.end);
       if (shiftedNotes.length > 0) {
+        const words = phrase.words ? normalizeWords(phrase.words, prev.end, phrase.end, phrase.text) : undefined;
         phrases.push({
           start: prev.end,
           end: phrase.end,
           text: phrase.text,
           notes: shiftedNotes,
+          ...(words ? { words } : {}),
         });
       }
     }

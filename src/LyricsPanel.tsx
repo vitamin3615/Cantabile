@@ -43,7 +43,7 @@ export function LyricsPanel({song,info,notice,progress,current,first,last,time,l
   const active=useRef<HTMLButtonElement>(null)
   const {rows,practiced,steady,review}=progress
   const count=rows.length
-  const elapsed=lyricProgress(song.phrases[current],time)
+  const elapsed=lyricProgress(song.phrases[current],time,song.bpm)
   const position=100*(current+elapsed)/count
   const suggested=review??rows.findIndex(r=>!r.tries)
   const guided=song.phrases.some(p=>p.notes.length)
@@ -87,7 +87,7 @@ export function LyricsPanel({song,info,notice,progress,current,first,last,time,l
           className={here?'line here':i>=first && i<=last?'line included':'line'}
           data-status={row.state} onClick={()=>select(i)}>
           <span className="num">{here?<AudioLines/>:String(i+1).padStart(2,'0')}</span>
-          <span className="line-text" dir="auto">{here && p.text?<Karaoke phrase={p} time={time}/>:label}</span>
+          <span className="line-text" dir="auto">{here && p.text?<Karaoke phrase={p} time={time} bpm={song.bpm}/>:label}</span>
           <span className="line-data">
             <span className="stamp">{clock(p.start)}</span>
             {result && <span className="line-result">

@@ -86,13 +86,30 @@ export function findActivePhraseIndex(phrases:readonly Phrase[], time:number) {
   return next && time >= end+Math.min(.35,(next.start-end)*.35) ? index+1 : index
 }
 
-/** Measure how far the singer is through this phrase at transport time, pausing between timed units. */
-export function lyricProgress(phrase:Phrase, time:number) {
-  const units=phrase.words?.length ? phrase.words : phrase.notes.length ? phrase.notes : [phrase]
-  const i=units.findLastIndex(unit=>unit.start<=time)
-  if (i<0) return 0
-  const {start,end}=units[i]
-  return (i+Math.min(1,(time-start)/Math.max(.001,end-start)))/units.length
+/** Measure how far the singer is through this phrase at transport time, pausing in rests and using voiced duration. */
+export function lyricProgress(phrase:Phrase, time:number, bpm?:number) {
+  if (phrase.words?.length) {
+    const i=phrase.words.findLastIndex(w=>w.start<=time)
+    if (i<0) return 0
+    const {start,end}=phrase.words[i]
+    return (i+Math.min(1,(time-start)/Math.max(.001,end-start)))/phrase.words.length
+  }
+  if (phrase.notes.length) {
+    let total=0, sung=0
+    for (const n of phrase.notes) {
+      const dur=Math.max(0,n.end-n.start)
+      total+=dur
+      if (time>=n.end) sung+=dur
+      else if (time>n.start) sung+=time-n.start
+    }
+    if (total>0) return sung/total
+  }
+  if (time<=phrase.start) return 0
+  const rawSpan=phrase.end-phrase.start
+  const chars=Array.from(phrase.text.trim()).length
+  const capped=bpm && rawSpan>8 && chars ? Math.max(3,chars*(60/Math.max(50,bpm))*.35) : rawSpan
+  const span=Math.max(.001,Math.min(rawSpan,capped))
+  return Math.min(1,(time-phrase.start)/span)
 }
 
 /** Use the recording's timed words when available. Otherwise estimate their lengths from the written line. */
@@ -102,9 +119,9 @@ function unitsFor(phrase:Phrase): LyricToken[] {
 }
 
 /** Sweep the current phrase at the shared song clock in both the pitch view and lyric list. */
-export function Karaoke({phrase,time}:{phrase:Phrase;time:number}) {
+export function Karaoke({phrase,time,bpm}:{phrase:Phrase;time:number;bpm?:number}) {
   const tokens=useMemo(()=>unitsFor(phrase),[phrase])
-  const progress=lyricProgress(phrase,time)
+  const progress=lyricProgress(phrase,time,bpm)
   return <>{tokens.map((token,i)=>{
     if (token.isSpace) return ' '
     const sung=progress>=token.end

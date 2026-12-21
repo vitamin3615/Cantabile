@@ -32,21 +32,33 @@ function capturePlayback() {
   }
 }
 
-/** Capture the app's next Listen clip, checking its MIDI pitch and sample count against the selected key. */
-async function checkAudio(midi) {
+/** Capture the app's next Listen clip, checking its WAV format, MIDI pitch and sample duration. */
+async function checkAudio(midi, expectedRate = 44100, expectedChannels = 2) {
   await page.getByText('Shifting…',{exact:true}).waitFor({state:'hidden'})
   assert.equal(await page.locator('[role=alert]').count(),0,await page.locator('[role=alert]').allTextContents().then(a=>a.join(' ')))
   await click('Full song')
+  await page.evaluate(()=>{window.playback=undefined})
   await click('Listen')
-  const {frame,size}=await page.evaluate(async()=>{
-    const pcm = new Int16Array(await window.playback.arrayBuffer(),44)
-    return {frame:Array.from(pcm.slice(20000,21024),n=>n/32768),size:pcm.length}
+  await page.waitForFunction(()=>window.playback)
+  const {frame,frames,rate,channels}=await page.evaluate(async()=>{
+    const buf = await window.playback.arrayBuffer()
+    const view = new DataView(buf)
+    const channels = view.getUint16(22, true)
+    const rate = view.getUint32(24, true)
+    const pcm = new Int16Array(buf, 44)
+    const frames = Math.floor(pcm.length / channels)
+    const start = Math.round(rate * 1.2)
+    const win = rate > 20000 ? 2048 : 1024
+    const frame = Array.from({length:win},(_,i)=>pcm[(start+i)*channels]/32768)
+    return {frame,frames,rate,channels}
   })
-  const detected = detectMidi(Float32Array.from(frame),sampleRate)
+  assert.equal(rate,expectedRate,'Expected WAV rate '+expectedRate+', got '+rate)
+  assert.equal(channels,expectedChannels,'Expected WAV channels '+expectedChannels+', got '+channels)
+  const detected = detectMidi(Float32Array.from(frame),rate)
   assert(Math.abs(detected-midi)<.2,'Expected MIDI '+midi+', heard '+detected)
-  assert.equal(size,samples.length)
+  assert.equal(frames,expectedRate*5)
   await click('Stop')
-  console.log('Heard MIDI',detected.toFixed(2),'with',size,'samples')
+  console.log('Heard MIDI',detected.toFixed(2),'at',rate,'Hz x',channels,'ch ('+frames+' frames)')
 }
 
 try {
@@ -65,10 +77,17 @@ try {
   await click('Hear track')
   await page.waitForFunction(()=>window.playback)
   const preview=await page.evaluate(async()=>{
-    const pcm = new Int16Array(await window.playback.arrayBuffer(),44)
-    return Array.from(pcm.slice(9000,10024),n=>n/32768)
+    const buf = await window.playback.arrayBuffer()
+    const view = new DataView(buf)
+    const channels = view.getUint16(22, true)
+    const rate = view.getUint32(24, true)
+    const pcm = new Int16Array(buf, 44)
+    const start = Math.round(rate * .55)
+    return {rate,channels,frame:Array.from({length:2048},(_,i)=>pcm[(start+i)*channels]/32768)}
   })
-  assert(Math.abs(detectMidi(Float32Array.from(preview),sampleRate)-64)<.2)
+  assert.equal(preview.rate,44100)
+  assert.equal(preview.channels,2)
+  assert(Math.abs(detectMidi(Float32Array.from(preview.frame),preview.rate)-64)<.2)
   assert.match(await page.locator('.key-button').textContent(),/Original/)
   await click('Stop preview')
   await click('Apply key')
@@ -91,7 +110,11 @@ try {
   await page.evaluate(capturePlayback)
   await click('Library')
   await page.locator('.pick').last().click()
-  await checkAudio(60)
+  assert.match(await page.locator('.key-button').textContent(),/My key · Original \(-1 oct\)/)
+  await checkAudio(69,44100,2)
+  await click('Piano')
+  await checkAudio(57,16000,1)
+  await click('Piano')
   await click('Practice key')
   await page.screenshot({path:'reports/track-fitted.png'})
   await click('Close')
@@ -128,11 +151,11 @@ try {
   const studio=await reopened.firstWindow()
   await studio.locator('.key-button').waitFor()
   assert.equal(await studio.locator('dialog').count(),0)
-  assert.match(await studio.locator('.key-button').textContent(),/My key · -9 st/)
+  assert.match(await studio.locator('.key-button').textContent(),/My key · \+3 st \(-1 oct\)/)
   await studio.getByRole('button',{name:'Library',exact:true}).click()
   await studio.locator('.pick').last().click()
   await studio.getByRole('button',{name:'Listen',exact:true}).click()
-  assert.match(await studio.locator('.key-button').textContent(),/My key · -9 st/)
+  assert.match(await studio.locator('.key-button').textContent(),/My key · Original \(-1 oct\)/)
   assert.equal(await studio.getByRole('alert').count(),0)
   console.log('Profile, fitted playback and saved media survived process restart')
 } finally {

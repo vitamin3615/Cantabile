@@ -12,8 +12,7 @@ export async function shiftChannels(channels:Float32Array[],rate:number,semitone
   const engine = await createSignalsmithStretch()
   try {
     const result = await engine.process({
-      channels, sampleRate:rate, pitchSemitones:semitones, timeRatio:1,
-      advanced: {formantCompensation:channels.length===1}
+      channels, sampleRate:rate, pitchSemitones:semitones, timeRatio:1
     })
     let peak = 1
     for (const channel of result.channels) for(const sample of channel) peak=Math.max(peak,Math.abs(sample))

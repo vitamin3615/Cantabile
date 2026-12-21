@@ -16,17 +16,17 @@ On first launch, select **Start voice check** or **Skip for now**. Open **My voi
 
 The check estimates a comfortable practice range from your chosen notes. Pitch variation measures typical movement around the middle of your first hum. The optional echo checks pitch and timing. These results are a starting point. New takes guide feedback as you learn.
 
-**Fit songs to my voice** chooses a key up to 12 semitones (st) higher or lower. It prioritizes time inside your checked range. A melody wider than that range may still have difficult notes. Rest on those notes if needed.
+**Fit songs to my voice** separates octave register from musical key: it places target melody notes in a comfortable octave (`-1 oct`, `+1 oct`, etc.) first and shifts the audio track by at most ±6 semitones (staying in **Original** key whenever an octave difference fits). A melody wider than that range may still have difficult notes. Rest on those notes if needed.
 
-Open **My key** or **Key** beside the practice modes. **Hear track** previews a shifted file. **Preview melody** plays the guide on piano. Choose **Original key**, set a manual key, or use **Follow my voice**. Press **Apply key**. Pinned keys survive a new voice check.
+Open **My key** or **Key** beside the practice modes. **Hear track** previews a shifted 44.1 kHz stereo file. **Preview melody** plays the guide on piano in your octave. Choose **Original key**, set a manual key, or use **Follow my voice**. Press **Apply key**. Pinned keys survive a new voice check.
 
-Local recordings change pitch without changing tempo, lyric timing or the source file. Large shifts can change the sound. YouTube video stays in its original key. A shifted YouTube lesson uses a piano rendering of the mapped melody. A link without mapped notes needs a melody before it can be transposed.
+Local recordings play in 44.1 kHz stereo and change pitch without changing tempo, lyric timing or the source file. Large manual shifts can still color vocals. YouTube video stays in its original key. A shifted YouTube lesson uses a piano rendering of the mapped melody. A link without mapped notes needs a melody before it can be transposed.
 
 ## Your first lesson
 
 1. Try **Vocal Warm-up** in Library or start with **Evening Light**, an original piano study. Automatic fitting starts the warm-up on your easy note and adjusts its intervals. Uploaded songs keep their intervals.
 2. Choose a lyric line. Select **Listen**, then **Sing**. Enter after four clicks. The lavender bars show target pitches. The coral line follows your voice.
-3. Turn on **Guide** for piano notes while you sing. Select the **BPM** button for a metronome. Speed changes preserve reference pitch.
+3. Turn on **Piano** next to **Guide** on uploaded or YouTube songs to hear the clean piano melody in your exact octave when you press **Listen**. Turn on **Guide** for piano notes while you sing. Select the **BPM** button for a metronome. Speed changes preserve reference pitch.
 4. Review your take. When a missed pitch is clear, **Compare piano and voice** plays the target followed by the matching part of your take. A semitone equals 100 cents.
 5. Try the suggested exercise. **Auto mode** chooses the next line, a section of up to three lines, or a full performance. Turn it off to stay on the current passage. **Progress** shows takes in every key. The coach compares attempts in the current key.
 
@@ -36,7 +36,7 @@ Use **Add song** for MP3, MP4 with a supported audio track, M4A, WAV or a public
 
 Without Gemini, local files use the dominant pitch as a guide. Solo vocals work best. YouTube playback requires a working connection and an embeddable video. Without a mapped melody, YouTube practice supports manual lyrics and vocal coverage. If video playback fails after mapping, **Hear piano** plays the estimated melody.
 
-Check estimated notes, tempo and lyrics against the performance. A dense mix may cause the guide to follow an instrument. When **Find timed lyrics automatically** is on, Cantabile uses embedded lyrics first and otherwise checks LRCLIB by title and artist; use **Find lyrics** to pick or offset a version at any time. The pencil beside **Lyrics** lets you change BPM, edit line starts, preview a phrase and correct individual pitches. Paste one line per phrase or use timestamps such as `[00:12.50]`. The Lyrics panel tracks per-line practice progress for the current key and sweeps word timing as you sing.
+Check estimated notes, tempo and lyrics against the performance. A dense mix may cause the guide to follow an instrument. When **Find timed lyrics automatically** is on, Cantabile uses embedded lyrics first and otherwise checks LRCLIB by title and artist; use **Find lyrics** to pick a version or click **Sync to audio** to align timed lyrics to your recording's singing entrances automatically. The pencil beside **Lyrics** lets you change BPM, edit line starts, sync or shift timing, preview a phrase and correct individual pitches. Paste one line per phrase or use timestamps such as `[00:12.50]`. The Lyrics panel tracks per-line practice progress for the current key and sweeps words by voiced duration (or word timestamps when available).
 
 **Pitch** measures closeness to the guide, allowing a consistent octave change. **Timing** compares detected note entries. **Coverage** measures how much of the guide contained a detectable voice. A dash means there was too little evidence to score. Use a wired headset to reduce delay and speaker bleed.
 
@@ -45,7 +45,8 @@ Check estimated notes, tempo and lyrics against the performance. A dense mix may
 Select **Karaoke** from the studio header to sing the full song with centered lyrics, word highlights, upcoming lines, optional four-beat **Count-in**, and full-screen view. Karaoke keeps the microphone off and never saves practice takes.
 
 - **Piano melody** plays the mapped melody in your current practice key without the original singer.
-- **Remove vocals** (for uploaded recordings) runs the bundled HT-Demucs model offline on this PC to keep the backing band and suppress vocals; light traces of the singer may remain on dense mixes.
+- **Original track** plays your uploaded 44.1 kHz stereo recording right away in your practice key.
+- **Remove vocals** & **Vocal volume (`0%–100%`)** (for uploaded recordings) runs the bundled HT-Demucs model offline on this PC to separate the backing band while preserving access to the original audio. Drag **Vocal volume** in real time from `0%` (pure karaoke backing) through `25%–50%` (soft guide singer) up to `100%` (full original song). Separation also refines locally estimated vocal guide notes from the isolated lead vocal.
 - **Add instrumental** imports a matching instrumental file (checked against your lesson duration), transposes it to your practice key, and optionally blends in the **Add piano** guide.
 - Speed and key settings match your studio session, and generated or imported backing tracks stay saved locally for each song.
 

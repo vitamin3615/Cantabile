@@ -3,7 +3,7 @@ import { Check, LoaderCircle, Search, Sparkles } from 'lucide-react'
 import { message, Offset, SongFields } from './Dialogs'
 import { clock, wav } from './lesson'
 import type { Entry } from './lesson'
-import { fromHit, mapLines, remap, timeTag, timing, withGuide } from './lyrics'
+import { autoOffset, fromHit, mapLines, readLrc, remap, timeTag, timing, withGuide } from './lyrics'
 import { inferSong } from './lyricMatch'
 import { lookup } from './songInfo'
 import type { LyricHit, LyricInfo, Phrase, Song } from './types'
@@ -98,7 +98,12 @@ export function FindLyrics({entry,pcm,ai,save}:{
       <b>{preview.phrases.length} lines · {preview.info.timing==='estimated'?'Estimated timing':format[preview.info.timing]}</b>
       {preview.phrases.map((p,i)=><p key={i}><time>{timeTag(p.start).slice(1,-1)}</time>{p.text}</p>)}
     </div>}
-    {preview && <Offset seconds={offset} set={setOffset}/>}
+    {preview && <Offset seconds={offset} set={setOffset} onSync={pcm && !mapped && selected && selected.timing!=='plain' ? ()=>{
+      try {
+        const lines=selected.lines?.length ? selected.lines : readLrc(selected.lyrics,song.duration)
+        setOffset(autoOffset(pcm,lines)); setError('')
+      } catch(e) { setError(message(e)) }
+    } : undefined}/>}
     {(error||preview?.error) && <p role="alert" className="error">{error||preview?.error}</p>}
     {ai && (pcm||song.videoId) && <div className="field">
       <button className="text" disabled={!!busy} onClick={mapWithGemini}><Sparkles/>Map this recording with Gemini</button>

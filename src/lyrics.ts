@@ -202,3 +202,60 @@ export function remap(entry:Entry,song:Song,lyrics?:LyricInfo):Entry {
     p.start!==prior[i].start || p.end!==prior[i].end || JSON.stringify(p.notes)!==JSON.stringify(prior[i].notes))
   return {...entry,song,lyrics,mapRevision:(entry.mapRevision??0)+(changed?1:0)}
 }
+
+/** Estimate the global lyric offset (in seconds) that best aligns timed lines to vocal energy and onsets in pcm. */
+export function autoOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000):number {
+  const active=lines.filter(l=>l.text.trim())
+  if (active.length<2 || pcm.length<sampleHz) return 0
+  const duration=pcm.length/sampleHz
+  const hop=Math.max(1,Math.round(sampleHz*.05))
+  const frames=Math.floor(pcm.length/hop)
+  if (frames<20) return 0
+  const env=new Float64Array(frames)
+  const onset=new Float64Array(frames)
+  let prevSample=0, prevHp=0, meanEnv=0
+  for (let f=0;f<frames;f++) {
+    let sq=0
+    const base=f*hop
+    for (let k=0;k<hop;k++) {
+      const s=pcm[base+k]!
+      const hp=s-.94*prevSample
+      const mid=.5*hp+.5*prevHp
+      prevSample=s; prevHp=hp
+      sq+=mid*mid
+    }
+    const v=Math.log1p(18*Math.sqrt(sq/hop))
+    env[f]=v
+    meanEnv+=v
+    if (f>0 && v>env[f-1]!) onset[f]=v-env[f-1]!
+  }
+  meanEnv/=frames
+  for (let f=0;f<frames;f++) env[f]-=meanEnv
+  const prefix=new Float64Array(frames+1)
+  for (let f=0;f<frames;f++) prefix[f+1]=prefix[f]!+env[f]!
+
+  const spans=active.map((l,i)=>{
+    const next=active[i+1]?.start ?? duration
+    const chars=Math.max(1,Array.from(l.text.trim()).length)
+    const win=Math.min(Math.max(.6,next-l.start),Math.min(5,Math.max(1,chars*.2)))
+    return {start:l.start,win}
+  })
+  const firstStart=spans[0]!.start
+  const lastStart=spans[spans.length-1]!.start
+  let bestStep=0, bestScore=-Infinity
+  for (let step=-500;step<=500;step++) {
+    const lag=step*.05
+    if (firstStart+lag<-.5 || lastStart+lag>=duration-.3) continue
+    let score=0
+    for (const {start,win} of spans) {
+      const a=Math.max(0,Math.min(frames-1,Math.round((start+lag)*20)))
+      const b=Math.max(a+1,Math.min(frames,Math.round((start+lag+win)*20)))
+      score+=(prefix[b]!-prefix[a]!)/(b-a)
+      const peak=(onset[a]??0)+.5*((onset[a-1]??0)+(onset[a+1]??0))+.25*((onset[a-2]??0)+(onset[a+2]??0))
+      score+=2.2*peak
+    }
+    if (score>0) score*=1-.003*Math.abs(lag)
+    if (score>bestScore) { bestScore=score; bestStep=step }
+  }
+  return Math.round(bestStep*5)/100 || 0
+}

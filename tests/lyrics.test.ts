@@ -4,8 +4,9 @@ import { analyze } from '../src/analysis'
 import { demo } from '../src/demo'
 import { findActivePhraseIndex, lyricProgress } from '../src/Karaoke'
 import { lineProgress } from '../src/lineProgress'
-import { align, asLrc, correctedGuide, fromHit, mapLines, readLrc, remap, timeTag, timing, withGuide } from '../src/lyrics'
+import { align, asLrc, autoOffset, correctedGuide, fromHit, mapLines, readLrc, remap, timeTag, timing, withGuide } from '../src/lyrics'
 import { embeddedText } from '../src/songInfo'
+import { sampleRate } from '../src/lesson'
 import type { Entry } from '../src/lesson'
 import type { LineResult, LyricHit, Point, Song } from '../src/types'
 
@@ -140,4 +141,23 @@ test('video without a guide measures each line by its own voiced seconds only',(
   assert.equal(lines[0].timing,null)
   assert(lines[0].coverage>40 && lines[0].coverage<55)
   assert.equal(lines[1].coverage,0)
+})
+
+test('autoOffset aligns shifted lyric timestamps to vocal entrances and leaves aligned tracks at zero',()=>{
+  const makeVocals=(shift:number)=>{
+    const pcm=new Float32Array(sampleRate*14)
+    const bursts=[[0.5,2.2],[3.0,4.6],[5.5,7.2]]
+    for (const [a,b] of bursts) {
+      const s0=Math.round((a+shift)*sampleRate), s1=Math.round((b+shift)*sampleRate)
+      for (let i=s0;i<s1 && i<pcm.length;i++) {
+        const t=i/sampleRate
+        pcm[i]=.32*(Math.sin(2*Math.PI*440*t)+.4*Math.sin(2*Math.PI*880*t))
+      }
+    }
+    return pcm
+  }
+  const lrc=[{start:.5,text:'Morning on the hill'},{start:3,text:'Walking through the light'},{start:5.5,text:'Singing by the sea'}]
+  const shiftedOffset=autoOffset(makeVocals(2.75),lrc,sampleRate)
+  assert(Math.abs(shiftedOffset-2.75)<=.15,'expected offset near +2.75s, got '+shiftedOffset)
+  assert.equal(autoOffset(makeVocals(0),lrc,sampleRate),0)
 })

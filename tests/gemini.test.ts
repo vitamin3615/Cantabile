@@ -409,6 +409,48 @@ describe('createLesson', () => {
     assert.equal(p2.notes[1]?.end, 20);
   });
 
+  it('preserves valid word-level timestamps and safely drops malformed word cues', async () => {
+    installFetchMock(() =>
+      geminiJsonResponse({
+        title: 'Word Cue Study',
+        artist: 'Test Singer',
+        bpm: 100,
+        duration: 10,
+        phrases: [
+          {
+            start: 0,
+            end: 4,
+            text: 'Hello world',
+            notes: [{ start: 0.2, end: 3.6, midi: 60 }],
+            words: [
+              { start: 0.2, end: 1.5, text: 'Hello ' },
+              { start: 2.0, end: 3.6, text: 'world' },
+            ],
+          },
+          {
+            start: 5,
+            end: 9,
+            text: 'Second line',
+            notes: [{ start: 5.2, end: 8.5, midi: 62 }],
+            words: [{ start: 5.2, end: 7.0, text: 'Wrong text' }],
+          },
+        ],
+      }),
+    );
+
+    const lesson = await createLesson('secret-key-words', 'gemini-3-flash-preview', {
+      title: 'Word Cue Study',
+      duration: 10,
+      audio: makeSlicedClip([1, 2, 3, 4], 'audio/mpeg'),
+    });
+    assert.equal(lesson.phrases.length, 2);
+    assert.deepEqual(lesson.phrases[0]?.words, [
+      { start: 0.2, end: 1.5, text: 'Hello ' },
+      { start: 2.0, end: 3.6, text: 'world' },
+    ]);
+    assert.equal(lesson.phrases[1]?.words, undefined);
+  });
+
   it('refuses to fabricate lessons when media is missing or Gemini returns no valid phrases', async () => {
     const calls = installFetchMock(() =>
       geminiJsonResponse({

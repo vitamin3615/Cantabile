@@ -82,6 +82,65 @@ export function recommendShift(song: Song, profile: VoiceProfile): number {
   return best || 0
 }
 
+const OCTAVES = [-24, -12, 0, 12, 24] as const
+
+/** Pick the octave offset (-24..+24) that best fits song at key shift into profile's comfortable range. */
+export function bestOctave(song: Song, profile: VoiceProfile, shift = 0): number {
+  const notes = weightedNotes(song)
+  if (!notes.length) return 0
+  const { low, center, high } = profileBounds(profile)
+  let best = 0, bestScore = Infinity, mostInRange = -1
+  for (const oct of OCTAVES) {
+    let inRange = 0, outCost = 0, ctrCost = 0
+    for (const { midi, weight } of notes) {
+      const pitch = midi + shift + oct
+      const out = pitch < low ? low - pitch : pitch > high ? pitch - high : 0
+      if (out <= EPS) inRange += weight
+      else outCost += weight * (out <= 12 ? out : 12 + 4 * Math.log1p((out - 12) / 4))
+      ctrCost += weight * (Math.hypot(pitch - center, 3) - 3)
+    }
+    const score = outCost + 0.15 * ctrCost + 0.15 * Math.abs(oct / 12)
+    const sameFit = Math.abs(inRange - mostInRange) <= EPS
+    const betterTie = score < bestScore - EPS || (Math.abs(score - bestScore) <= EPS && Math.abs(oct) < Math.abs(best))
+    if (inRange > mostInRange + EPS || (sameFit && betterTie)) {
+      mostInRange = inRange; bestScore = score; best = oct
+    }
+  }
+  return best || 0
+}
+
+/** Choose a minimal audio key shift (-6..+6 st) plus vocal octave offset (-24..+24) for profile. */
+export function recommendKey(song: Song, profile: VoiceProfile): { shift: number; octave: number } {
+  const notes = weightedNotes(song)
+  if (!notes.length) return { shift: 0, octave: 0 }
+  const { low, center, high } = profileBounds(profile)
+  let bestShift = 0, bestOct = 0, bestScore = Infinity, mostInRange = -1
+  for (const oct of OCTAVES) {
+    for (let s = -6; s <= 6; s++) {
+      let inRange = 0, outCost = 0, ctrCost = 0
+      for (const { midi, weight } of notes) {
+        const pitch = midi + s + oct
+        const out = pitch < low ? low - pitch : pitch > high ? pitch - high : 0
+        if (out <= EPS) inRange += weight
+        else outCost += weight * (out <= 12 ? out : 12 + 4 * Math.log1p((out - 12) / 4))
+        ctrCost += weight * (Math.hypot(pitch - center, 3) - 3)
+      }
+      // Prefer keeping the audio track in or near its original key, using octave shifts before warping pitch.
+      const score = inRange >= 1 - EPS
+        ? Math.abs(s) + 0.15 * Math.abs(oct / 12) + 0.05 * ctrCost
+        : outCost + 0.15 * ctrCost + 0.08 * Math.abs(s) + 0.02 * Math.abs(oct / 12)
+      const sameFit = Math.abs(inRange - mostInRange) <= EPS
+      const betterTie = score < bestScore - EPS ||
+        (Math.abs(score - bestScore) <= EPS && (Math.abs(s) < Math.abs(bestShift) ||
+          (Math.abs(s) === Math.abs(bestShift) && Math.abs(oct) < Math.abs(bestOct))))
+      if (inRange > mostInRange + EPS || (sameFit && betterTie)) {
+        mostInRange = inRange; bestScore = score; bestShift = s; bestOct = oct
+      }
+    }
+  }
+  return { shift: bestShift || 0, octave: bestOct || 0 }
+}
+
 /** Returns song's MIDI low/high and duration-weighted in-range percent for profile, or null if empty. */
 export function fitStats(song: Song, profile: VoiceProfile): { low: number; high: number; percent: number } | null {
   const notes = weightedNotes(song)

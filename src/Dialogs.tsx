@@ -3,10 +3,10 @@ import type { ReactNode } from 'react'
 import { FileAudio, Link, LoaderCircle, Upload, X } from 'lucide-react'
 import { align, asLrc, clock, media, sampleRate, wav, youtubeId } from './lesson'
 import type { Entry } from './lesson'
-import type { Lesson, LyricHit, LyricInfo, Song } from './types'
+import type { Lesson, LyricHit, LyricInfo, Song, Stereo } from './types'
 import { inferSong } from './lyricMatch'
 import { fileInfo, lookup } from './songInfo'
-import { correctedGuide, fromHit, isTimed, mapLines, timing, withGuide } from './lyrics'
+import { autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, withGuide } from './lyrics'
 import type { Settings } from './bridge'
 import { Video } from './Video'
 import { decode, listen, scan } from './audio'
@@ -64,7 +64,7 @@ export function SongFields({title,artist,setTitle,setArtist}:{
 
 /** Import a recording or public video, keeping manually supplied and embedded lyrics ahead of lookup. */
 export function ImportSong({config,add}: {
-  config:Settings; add:(entry:Entry,pcm?:Float32Array,notice?:string,choose?:boolean)=>void
+  config:Settings; add:(entry:Entry,pcm?:Float32Array,notice?:string,choose?:boolean,stereo?:Stereo)=>void
 }) {
   const [local,setLocal] = useState(true)
   const [file,setFile] = useState<File>()
@@ -198,7 +198,7 @@ export function ImportSong({config,add}: {
         catch { notice='Only mono audio could be saved. Karaoke can still use this copy.' }
       }
       const mapped=withGuide({...song,phrases:lesson.phrases},song.phrases)
-      if (active.current) add({song:mapped,lyrics:source,history:[],method:mappedByAI?'gemini':pcm?'estimated':'manual'}, pcm, notice, choose)
+      if (active.current) add({song:mapped,lyrics:source,history:[],method:mappedByAI?'gemini':pcm?'estimated':'manual'}, pcm, notice, choose, audio?.channels)
     } catch(e) {
       setError(message(e)+(ai?' You can turn off Gemini below and retry.':''))
       setBusy('')
@@ -260,7 +260,7 @@ export function ImportSong({config,add}: {
 }
 
 /** Edit the song tempo and time-coded lyric lines, preserving the original recorded reference. */
-export function EditLyrics({song,save}: {song:Song; save:(s:Song,edited?:LyricInfo)=>void}) {
+export function EditLyrics({song,pcm,save}: {song:Song; pcm?:Float32Array; save:(s:Song,edited?:LyricInfo)=>void}) {
   const [text,setText] = useState(asLrc(song))
   const [error,setError] = useState('')
   const [bpm,setBpm] = useState(song.bpm)
@@ -296,7 +296,10 @@ export function EditLyrics({song,save}: {song:Song; save:(s:Song,edited?:LyricIn
     <label className="row spread">Tempo in BPM<input type="number" min="30" max="240" value={bpm||''} onChange={e=>setBpm(+e.target.value)}/></label>
     <label className="field">One phrase per line<textarea aria-label="Timed lyrics" rows={10} value={text} onChange={e=>setText(e.target.value)}/></label>
     <small>Use [mm:ss.xx] to set each start. Plain text keeps existing timings for the same line count. Other counts use an estimate.</small>
-    <Offset seconds={offset} set={setOffset}/>
+    <Offset seconds={offset} set={setOffset} onSync={pcm && isTimed(text) ? ()=>{
+      try { setOffset(autoOffset(pcm,readLrc(text,song.duration))); setError('') }
+      catch(e) { setError(message(e)) }
+    } : undefined}/>
     <small>Changing the guide notes or line times starts new line scores. Older takes stay in Progress.</small>
     {song.kind!=='demo' && phrases.some(p=>p.notes.length) && <details className="notes">
       <summary>Check or correct guide notes</summary>
@@ -320,10 +323,11 @@ export function EditLyrics({song,save}: {song:Song; save:(s:Song,edited?:LyricIn
 }
 
 /** Shift the complete lyric sheet by seconds. The setter receives a signed time adjustment. */
-export function Offset({seconds,set}:{seconds:number;set:(n:number)=>void}) {
+export function Offset({seconds,set,onSync}:{seconds:number;set:(n:number)=>void;onSync?:()=>void}) {
   return <div className="row spread offset">
     <label htmlFor="lyric-offset">Shift all lines</label>
     <div className="row">
+      {onSync && <button className="text" type="button" title="Align lyric timestamps to detected singing" onClick={onSync}>Sync to audio</button>}
       <button className="text" type="button" title="Move lyrics 0.25 s earlier" onClick={()=>set(seconds-.25)}>Earlier</button>
       <input id="lyric-offset" type="number" aria-label="Lyric offset in seconds" step=".05" value={seconds} onChange={e=>set(+e.target.value)}/>s
       <button className="text" type="button" title="Move lyrics 0.25 s later" onClick={()=>set(seconds+.25)}>Later</button>

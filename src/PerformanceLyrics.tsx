@@ -34,7 +34,7 @@ export function PerformanceLyrics({ song, time }: { song: Song, time: number }) 
   const isCountIn = showCue && beatsLeft <= 4
   const cueText = isCountIn ? `In ${beatsLeft} ${beatsLeft === 1 ? 'beat' : 'beats'}` : `Instrumental · ${secsLeft}s`
 
-  const phraseFill = clamp01(lyricProgress(current, time))
+  const phraseFill = clamp01(lyricProgress(current, time, bpm))
   const songFill = (index+phraseFill)/total
   const isLong = currentText.length + (currentText.match(/[\u3000-\u9fff\uac00-\ud7af]/g)?.length ?? 0) > 56
 
@@ -57,7 +57,7 @@ export function PerformanceLyrics({ song, time }: { song: Song, time: number }) 
             <span>{showCue ? cueText : ''}</span>
           </div>
           <div key={index} className='performance-lyrics__current' data-waiting={gapLeft > 0 && phraseFill === 0 && currentText ? '' : undefined} data-long={isLong ? '' : undefined} dir='auto'>
-            {currentText ? <Karaoke phrase={current} time={time} /> : <span className='performance-lyrics__empty'>Instrumental</span>}
+            {currentText ? <Karaoke phrase={current} time={time} bpm={bpm} /> : <span className='performance-lyrics__empty'>Instrumental</span>}
           </div>
           <div className='performance-lyrics__bar performance-lyrics__bar--phrase' aria-hidden='true'>
             <div className='performance-lyrics__bar-fill' style={{ transform: `scaleX(${phraseFill})` }} />

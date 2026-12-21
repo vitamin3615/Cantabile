@@ -149,18 +149,29 @@ try {
   await page.locator('.performance button[aria-pressed=true]').filter({hasText:'My instrumental'}).waitFor()
   await click('Exit karaoke')
 
-  // Verify local HT-Demucs vocal separation end to end in Electron's utility process.
+  // Verify Original track playback, local HT-Demucs vocal separation, and real-time Vocal volume mixing.
   await click('Add song')
   await page.getByLabel('Choose song').setInputFiles(duet)
   await page.locator('dialog textarea').fill('[00:00.00] Sing along\n[00:03.00] Keep the groove')
   await click('Create lesson')
   await page.locator('dialog').waitFor({state:'detached'})
   await click('Karaoke')
-  await click('Remove vocals')
-  await page.locator('.performance button[aria-pressed=true]').filter({hasText:'Backing track'}).waitFor({timeout:45000})
+  await click('Original track')
   await click('Count-in')
   await click('Play karaoke')
+  await page.waitForFunction(()=>window.karaokeAudio.currentTime>.25)
+  await click('Pause karaoke')
+  await click('Remove vocals')
+  await page.locator('.performance button[aria-pressed=true]').filter({hasText:'Backing track'}).waitFor({timeout:45000})
+  const vocalSlider=page.getByLabel('Vocal volume')
+  assert.equal(await vocalSlider.inputValue(),'0')
+  await click('Play karaoke')
   await page.waitForFunction(()=>window.karaokeAudio.currentTime>.35)
+  await vocalSlider.fill('0.35')
+  await page.getByText(/Guide vocals at 35%/).waitFor()
+  await vocalSlider.fill('1')
+  await page.getByText(/Playing full original vocals/).waitFor()
+  await vocalSlider.fill('0')
   await click('Pause karaoke')
   const separatedB64=await page.evaluate(async()=>{
     const buf=new Uint8Array(await window.musicBlobs.get(window.karaokeAudio.src).arrayBuffer())
@@ -170,17 +181,21 @@ try {
   })
   const sepRaw=Buffer.from(separatedB64,'base64')
   const channels=sepRaw.readUInt16LE(22)
+  assert.equal(channels,4,'expected 4-channel backing+original stem WAV, got '+channels)
   const dataAt=sepRaw.indexOf('data')+8
   const sepPcm=new Int16Array(sepRaw.buffer,sepRaw.byteOffset+dataAt,(sepRaw.length-dataAt)>>1)
   const outL=Float32Array.from({length:duetSamples},(_,i)=>(sepPcm[i*channels]??0)/32768)
+  const origOutL=Float32Array.from({length:duetSamples},(_,i)=>(sepPcm[i*channels+2]??0)/32768)
   const dot=(a,b)=>{let s=0;for (let i=20000;i<duetSamples-20000;i++) s+=a[i]*b[i];return s}
   const instGain=dot(outL,instL)/dot(instL,instL)
+  const origGain=dot(origOutL,mixL)/dot(mixL,mixL)
   const vocalAttenDb=20*Math.log10(Math.abs(dot(outL,vocal))/Math.abs(dot(mixL,vocal)))
   assert(instGain>.75,'expected backing preserved > 0.75, got '+instGain.toFixed(3))
+  assert(origGain>.95,'expected original mix preserved > 0.95 in channels 2-3, got '+origGain.toFixed(3))
   assert(vocalAttenDb<-18,'expected vocal attenuation < -18 dB, got '+vocalAttenDb.toFixed(1)+' dB')
   await click('Exit karaoke')
   assert.deepEqual(await counts(),[0,0])
   assert.deepEqual(errors,[])
-  console.log('Karaoke checks passed. Transposed piano',piano,'Hz, instrumental',frequency,'Hz, local vocal removal ('+vocalKind+'):',
-    vocalAttenDb.toFixed(1),'dB vocal attenuation with',instGain.toFixed(3),'backing gain. No microphone calls or saved takes.')
+  console.log('Karaoke checks passed. Transposed piano',piano,'Hz, instrumental',frequency,'Hz, 4-ch vocal mixer ('+vocalKind+'):',
+    vocalAttenDb.toFixed(1),'dB vocal attenuation with',instGain.toFixed(3),'backing gain and',origGain.toFixed(3),'original gain. No microphone calls or saved takes.')
 } finally {await app.close()}

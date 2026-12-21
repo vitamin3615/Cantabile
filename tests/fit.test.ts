@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fitStats, practiceTip, recommendShift, transpose } from '../src/fit'
+import { bestOctave, fitStats, practiceTip, recommendKey, recommendShift, transpose } from '../src/fit'
 import type { Metrics, Song, VoiceProfile } from '../src/types'
 
 /** Wrap a set of timed phrases as a lesson fixture. */
@@ -104,4 +104,29 @@ test('practiceTip highlights out-of-range passages, echo pitch vs rhythm, steadi
   const noLyrics = mkSong([{ start: 0, end: 2, text: '', notes: [{ start: 0, end: 1, midi: 55 }, { start: 1, end: 2, midi: 60 }] }])
   assert.match(practiceTip(noLyrics, 0, 0, baritone), /C4 near the end/)
   assert.ok(practiceTip(song, 9, 12, baritone).length > 10)
+})
+
+test('recommendKey and bestOctave prefer octave register shifts before warping the track key', () => {
+  const soprano = mkSong([{ start: 0, end: 4, text: 'Hi', notes: [{ start: 0, end: 2, midi: 60 }, { start: 2, end: 4, midi: 72 }] }])
+  assert.deepStrictEqual(recommendKey(soprano, baritone), { shift: 0, octave: -12 })
+  assert.strictEqual(bestOctave(soprano, baritone, 0), -12)
+
+  const eveningLike = mkSong([{ start: 0, end: 4, text: 'Ev', notes: [{ start: 0, end: 2, midi: 59 }, { start: 2, end: 4, midi: 69 }] }])
+  const profile = { low: 50, center: 55, high: 60, steadiness: 12 }
+  assert.deepStrictEqual(recommendKey(eveningLike, profile), { shift: 3, octave: -12 })
+  assert.strictEqual(fitStats(transpose(eveningLike, 3 - 12), profile)?.percent, 100)
+
+  const comfy = mkSong([{ start: 0, end: 2, text: 'Ok', notes: [{ start: 0, end: 1, midi: 50 }, { start: 1, end: 2, midi: 62 }] }])
+  assert.deepStrictEqual(recommendKey(comfy, baritone), { shift: 0, octave: 0 })
+
+  let seed = 4242
+  for (let i = 0; i < 500; i++) {
+    const notes = Array.from({ length: 8 }, (_, j) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return { start: j, end: j + 1, midi: Math.round(38 + (seed / 2 ** 32) * 44) }
+    })
+    const { shift, octave } = recommendKey(mkSong([{ start: 0, end: 8, text: '', notes }]), profile)
+    assert.ok(Math.abs(shift) <= 6, `expected |shift| <= 6, got ${shift}`)
+    assert.strictEqual(Math.abs(octave) % 12, 0)
+  }
 })

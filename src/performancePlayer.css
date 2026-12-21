@@ -23,7 +23,7 @@ dialog.performance {
 .performance-missing .secondary {color:var(--ink)}
 .performance-missing p {color:#f6eaff}
 .performance-controls {width:min(100%,1210px);margin-inline:auto;font-size:14px}
-.performance-options,.performance-options>.row {display:flex;align-items:center;justify-content:center;gap:10px;min-height:40px}
+.performance-options,.performance-options>.row {display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;min-height:40px}
 .performance-options button,.performance-speed button {border:1px solid #ffffff29;padding:10px 16px;gap:7px;border-radius:28px;background:#2c233e9e;color:#efe8fc;font-size:14px;white-space:nowrap}
 .performance-options button[aria-pressed=true] {background:#fff2e5;color:#402837;border-color:transparent}
 .performance-options button:hover:not(:disabled),.performance-speed button:hover:not(:disabled) {background:#5a4878;color:white}
@@ -35,9 +35,12 @@ dialog.performance {
 .performance-seek {font-variant-numeric:tabular-nums;color:#e1dbea;gap:18px;margin:clamp(12px,2.8vh,36px) 0 clamp(8px,2vh,26px)}
 .performance input[type=range] {height:5px;background:#ffffff47}
 .performance input[type=range]::-webkit-slider-thumb {width:14px;height:14px;background:#ffbf96}
-.performance-bar {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:25px}
-.performance-bar input[type=range] {width:115px;height:4px}
+.performance-bar {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20px}
+.performance-volumes {gap:16px;min-width:0}
+.performance-volumes>.row {gap:6px}
+.performance-bar input[type=range] {width:96px;height:4px}
 .performance-bar input[type=range]::-webkit-slider-thumb {width:11px;height:11px;background:#fff}
+.performance-vocal-pct {min-width:34px;font-size:12px;font-variant-numeric:tabular-nums;color:#e2d8ee}
 .performance-transport {gap:25px}
 .performance-play {width:clamp(55px,7.6vh,76px);aspect-ratio:1;font-size:21px;color:#392135;background:#ffbd99;border-radius:100%;box-shadow:0 3px 25px #ffaf8b33}
 .performance-play:hover:not(:disabled) {color:#251732;background:#ffceb1}
@@ -47,7 +50,9 @@ dialog.performance {
 .performance-speed select {padding:7px 12px;border-radius:10px;border:1px solid #ffffff29;background:#332949}
 @media(max-width:1150px){
   .karaoke-button {padding-inline:12px}
-  .performance-options button {padding:9px 13px;font-size:13px}
+  .performance-options button {padding:8px 12px;font-size:13px}
+  .performance-bar input[type=range] {width:76px}
+  .performance-volumes {gap:10px}
 }
 @media(max-height:745px){
   .performance-shell {padding-block:18px}
