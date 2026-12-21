@@ -2,6 +2,8 @@
 
 A mini desktop singing coach and karaoke studio built out of personal interest in learning how to sing—started after discovering how joyful and stress-releasing singing can be.
 
+> **Note:** This project is still actively being developed and may contain bugs or rough edges. Feedback and issue reports are welcome!
+
 ## How It Was Built
 
 Cantabile was developed iteratively through real singing practice in collaboration with **Gemini** and **Codex (GPT-6.3-Astra)**:
