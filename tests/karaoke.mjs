@@ -115,13 +115,24 @@ try {
   await page.getByLabel('Semitones').fill('-2')
   await click('Apply key')
   await click('Karaoke')
-  await click('Piano melody')
   await click('Count-in')
   await click('Play karaoke')
   await page.waitForFunction(()=>window.karaokeAudio.currentTime>.35)
   await click('Pause karaoke')
-  const piano=await sourceHz()
-  assert(Math.abs(piano-196)<6,'expected transposed piano, got '+piano)
+  const shiftedTrack=await sourceHz()
+  assert(Math.abs(shiftedTrack-196)<6,'expected transposed track at 196 Hz, got '+shiftedTrack)
+  await click('Piano melody')
+  await click('Play karaoke')
+  await page.waitForFunction(()=>window.karaokeAudio.currentTime>.35)
+  await click('Pause karaoke')
+  const pianoInfo=await page.evaluate(async()=>{
+    const buf=await window.musicBlobs.get(window.karaokeAudio.src).arrayBuffer()
+    const view=new DataView(buf)
+    return {channels:view.getUint16(22,true),rate:view.getUint32(24,true)}
+  })
+  assert.equal(pianoInfo.rate,44100,'expected native 44.1 kHz Karaoke piano WAV, got '+pianoInfo.rate)
+  const pianoHz=await sourceHz()
+  assert(Math.abs(pianoHz-196)<6,'expected transposed piano at 196 Hz, got '+pianoHz)
   await page.getByLabel('Instrumental file').setInputFiles(music)
   await page.getByRole('button',{name:'My instrumental',exact:true}).waitFor()
   await page.getByLabel('Karaoke speed').selectOption('1.25')
@@ -133,6 +144,20 @@ try {
   await page.waitForFunction(()=>document.querySelector('.performance-lyrics__meta').textContent.includes('Line 2'))
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1030,730))
   await page.waitForTimeout(350)
+  const layout=await page.evaluate(()=>{
+    const center=document.querySelector('.performance-center')?.getBoundingClientRect()
+    const controls=document.querySelector('.performance-controls')?.getBoundingClientRect()
+    const dialog=document.querySelector('dialog.performance')
+    return {
+      overflowX:(dialog?.scrollWidth ?? 0)-(dialog?.clientWidth ?? 0),
+      overlap:center && controls ? center.bottom-controls.top : 0,
+      hasPiano:!!Array.from(document.querySelectorAll('.performance-options button')).find(b=>b.textContent?.includes('Piano melody')),
+      hasAddPiano:!!Array.from(document.querySelectorAll('.performance-options button')).find(b=>b.textContent?.includes('Add piano'))
+    }
+  })
+  assert(layout.overflowX<=1,'expected no horizontal overflow at 1030x730, got '+layout.overflowX)
+  assert(layout.overlap<=1,'expected no overlap between lyrics center and controls at 1030x730, got '+layout.overlap)
+  assert(layout.hasPiano && layout.hasAddPiano,'expected Piano melody and Add piano buttons visible at 1030x730')
   await capture('karaoke-small')
   await click('Pause karaoke')
   await click('Add piano')
@@ -208,6 +233,6 @@ try {
   await click('Exit karaoke')
   assert.deepEqual(await counts(),[0,0])
   assert.deepEqual(errors,[])
-  console.log('Karaoke checks passed. Transposed piano',piano,'Hz, instrumental',frequency,'Hz, 4-ch vocal mixer ('+vocalKind+'):',
+  console.log('Karaoke checks passed. Transposed track',shiftedTrack,'Hz, piano',pianoHz,'Hz, instrumental',frequency,'Hz, 4-ch vocal mixer ('+vocalKind+'):',
     vocalAttenDb.toFixed(1),'dB vocal attenuation with',instGain.toFixed(3),'backing gain and',origGain.toFixed(3),'original gain. No microphone calls or saved takes.')
 } finally {await app.close()}

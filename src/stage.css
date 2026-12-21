@@ -400,6 +400,8 @@
 .cantabile-stage__token--sweeping {
   position: relative;
   display: inline-block;
+  transform: translateY(-0.03em);
+  transition: transform 90ms ease-out;
 }
 
 .cantabile-stage__token-base {
@@ -514,5 +516,10 @@
   .cantabile-stage__playhead-halo--pulse,
   .cantabile-stage__countdown-num {
     animation: none;
+  }
+
+  .cantabile-stage__token--sweeping {
+    transform: none;
+    transition: none;
   }
 }

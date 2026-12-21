@@ -1,6 +1,8 @@
 import { decodeMusic, monoAt } from './audio'
-import { addMelody, musicRate, splitBacking } from './backing'
+import { addMelody, limitJointPeak, musicRate, splitBacking } from './backing'
+import type { BackingStemsOut } from './backing'
 import { playStudy } from './demo'
+import { transpose } from './fit'
 import { clock, media, sampleRate, waveBytes } from './lesson'
 import type { BackingTrack, Song, Stereo } from './types'
 
@@ -23,7 +25,7 @@ interface SeparationJob {
   raw: Float32Array
   force: boolean
   progress: number
-  onVocalPcm?: (vocalPcm: Float32Array) => Promise<void> | void
+  onVocalPcm?: (vocalPcm: Float32Array, coveredSec?: number) => Promise<void> | void
   controller?: AbortController
   waiters: JobWaiter[]
 }
@@ -33,7 +35,7 @@ const generation = new Map<string, number>()
 let activeJob: SeparationJob | undefined
 let snapshot: SeparationSnapshot = { progress: 0, queuedIds: [] }
 const listeners = new Set<() => void>()
-let recordingBusy = false
+let recordingLeases = 0
 const idleWaiters = new Set<() => void>()
 
 /** Publish an immutable snapshot of background vocal-separation state for React subscribers. */
@@ -57,18 +59,33 @@ export function getSeparationSnapshot(): SeparationSnapshot {
   return snapshot
 }
 
-/** Pause background vocal separation between inference blocks while the microphone is recording. */
+/** Acquire a microphone-recording lease that pauses background separation between inference blocks until released. */
+export function acquireRecording(): () => void {
+  recordingLeases++
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    recordingLeases = Math.max(0, recordingLeases - 1)
+    if (recordingLeases === 0) {
+      for (const resume of idleWaiters) resume()
+      idleWaiters.clear()
+    }
+  }
+}
+
+/** Pause or resume background vocal separation between inference blocks while a microphone take is active. */
 export function setRecordingBusy(busy: boolean) {
-  recordingBusy = busy
-  if (!busy) {
+  recordingLeases = busy ? Math.max(1, recordingLeases) : 0
+  if (recordingLeases === 0) {
     for (const resume of idleWaiters) resume()
     idleWaiters.clear()
   }
 }
 
-/** Wait until Studio microphone recording finishes, rejecting promptly if the job is cancelled. */
+/** Wait until all microphone recordings finish, rejecting promptly if the job is cancelled. */
 function waitRecordingIdle(signal: AbortSignal): Promise<void> {
-  if (!recordingBusy) return Promise.resolve()
+  if (recordingLeases === 0) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     if (signal.aborted) { reject(signal.reason); return }
     const onAbort = () => { idleWaiters.delete(resume); reject(signal.reason) }
@@ -92,29 +109,96 @@ async function loadOriginal(id:string, raw?:Float32Array):Promise<Stereo> {
   return [mono,mono]
 }
 
-/** Prepare a backing from an uploaded song and return a 16 kHz mono isolated vocal copy for guide refinement. */
-export async function makeBacking(id:string,raw:Float32Array,signal:AbortSignal,progress:(ratio:number)=>void):Promise<{track:BackingTrack;vocalPcm:Float32Array}> {
+/** Recover a 16 kHz mono isolated vocal copy from a previously saved separated backing without re-running separation. */
+export async function recoverVocalPcm(id:string, raw:Float32Array):Promise<Float32Array|undefined> {
+  const existing=await media<BackingTrack>(id+':backing').catch(()=>undefined)
+  if (existing?.kind!=='separated') return undefined
+  try {
+    const [orig,back]=await Promise.all([loadOriginal(id,raw),decodeMusic(existing.audio)])
+    const len=Math.min(orig[0].length,back[0].length)
+    if (len<musicRate*.5) return undefined
+    const invGain=existing.gain && existing.gain>0 ? 1/existing.gain : 1
+    const vL=new Float32Array(len), vR=new Float32Array(len)
+    const oL=orig[0], oR=orig[1], bL=back[0], bR=back[1]
+    for (let i=0;i<len;i++) {
+      vL[i]=oL[i]!-bL[i]!*invGain
+      vR[i]=oR[i]!-bR[i]!*invGain
+    }
+    const vocalPcm=await monoAt([vL,vR],musicRate,sampleRate)
+    try { await media(id+':vocals',vocalPcm) } catch {}
+    return vocalPcm
+  } catch { return undefined }
+}
+
+/** Return true when stereo channels contain non-zero separated audio. */
+function hasSignal(channels:Stereo):boolean {
+  for (let i=0;i<channels[0].length;i+=32) {
+    if (Math.abs(channels[0][i]!)>1e-5 || Math.abs(channels[1][i]!)>1e-5) return true
+  }
+  return false
+}
+
+/** Prepare a backing from an uploaded song and return a 16 kHz mono isolated vocal copy from HT-Demucs's direct vocal stem. */
+export async function makeBacking(
+  id:string,
+  raw:Float32Array,
+  signal:AbortSignal,
+  progress:(ratio:number)=>void,
+  onPartialVocal?:(vocalPcm:Float32Array,coveredSec:number)=>Promise<void>|void
+):Promise<{track:BackingTrack;vocalPcm:Float32Array}> {
   const input=await loadOriginal(id,raw)
   signal.throwIfAborted()
+  const len=input[0].length
+  const stemsOut:BackingStemsOut={vocals:[new Float32Array(len),new Float32Array(len)],gain:1}
   const job=crypto.randomUUID()
   /** Cancel only this conversion, including an outstanding inference step. */
   const stop=()=>{void window.studio.endSeparation(job)}
   signal.addEventListener('abort',stop,{once:true})
+  let partialChain=Promise.resolve()
   try {
     const mix=await splitBacking(input,async block=>{
       signal.throwIfAborted()
-      if (recordingBusy) await waitRecordingIdle(signal)
+      if (recordingLeases>0) await waitRecordingIdle(signal)
       signal.throwIfAborted()
       const result=await window.studio.separate(job,block)
       signal.throwIfAborted()
       return result
-    },progress)
-    const vocalStereo:Stereo=[
-      Float32Array.from(input[0],(v,i)=>v-(mix[0][i]??0)),
-      Float32Array.from(input[1],(v,i)=>v-(mix[1][i]??0))
-    ]
+    },progress,(partialMix,completedFrames,blockIndex,totalBlocks)=>{
+      if (!onPartialVocal || signal.aborted || totalBlocks<10) return
+      if (blockIndex!==6 && !(blockIndex>6 && (blockIndex-6)%12===0)) return
+      const direct=stemsOut.vocals!
+      const vL=new Float32Array(completedFrames), vR=new Float32Array(completedFrames)
+      if (hasSignal([direct[0].subarray(0,completedFrames),direct[1].subarray(0,completedFrames)])) {
+        vL.set(direct[0].subarray(0,completedFrames))
+        vR.set(direct[1].subarray(0,completedFrames))
+      } else {
+        for (let i=0;i<completedFrames;i++) {
+          vL[i]=input[0][i]!-(partialMix[0][i]??0)
+          vR[i]=input[1][i]!-(partialMix[1][i]??0)
+        }
+      }
+      const covered=completedFrames/musicRate
+      partialChain=partialChain.then(async()=>{
+        if (signal.aborted) return
+        const partial=await monoAt([vL,vR],musicRate,sampleRate)
+        if (!signal.aborted) await onPartialVocal(partial,covered)
+      }).catch(()=>{})
+    },stemsOut)
+    const direct=stemsOut.vocals!
+    let vocalStereo:Stereo
+    if (hasSignal(direct)) {
+      vocalStereo=direct
+    } else {
+      const invGain=stemsOut.gain && stemsOut.gain>0 ? 1/stemsOut.gain : 1
+      const vL=new Float32Array(len), vR=new Float32Array(len)
+      for (let i=0;i<len;i++) {
+        vL[i]=input[0][i]!-(mix[0][i]??0)*invGain
+        vR[i]=input[1][i]!-(mix[1][i]??0)*invGain
+      }
+      vocalStereo=[vL,vR]
+    }
     const vocalPcm=await monoAt(vocalStereo,musicRate,sampleRate)
-    return {track:{kind:'separated',audio:musicFile(mix)},vocalPcm}
+    return {track:{kind:'separated',audio:musicFile(mix),gain:stemsOut.gain ?? 1},vocalPcm}
   } finally {
     signal.removeEventListener('abort',stop)
     stop()
@@ -145,7 +229,7 @@ async function pump() {
     if (!job.force) {
       const existing = await media<BackingTrack>(job.id + ':backing').catch(() => undefined)
       controller.signal.throwIfAborted()
-      if (existing) {
+      if (existing && !job.force) {
         for (const w of job.waiters) w.resolve(existing)
         return
       }
@@ -155,15 +239,17 @@ async function pump() {
         job.progress = p
         emit()
       }
+    }, (partial, coveredSec) => {
+      if (!controller.signal.aborted) return job.onVocalPcm?.(partial, coveredSec)
     })
     controller.signal.throwIfAborted()
     try { await media(job.id + ':backing', track) }
     catch { /* Keep in-memory track usable if storage is full. */ }
-    if (!controller.signal.aborted) {
-      try { await job.onVocalPcm?.(vocalPcm) } catch {}
-    }
     const result = controller.signal.aborted ? undefined : track
     for (const w of job.waiters) w.resolve(result)
+    if (!controller.signal.aborted && job.onVocalPcm) {
+      void Promise.resolve(job.onVocalPcm(vocalPcm)).catch(() => {})
+    }
   } catch (err) {
     const aborted = controller.signal.aborted
     for (const w of job.waiters) {
@@ -183,7 +269,7 @@ async function pump() {
 export async function ensureBacking(
   id: string,
   raw: Float32Array,
-  options?: { force?: boolean; prioritize?: boolean; onVocalPcm?: (vocalPcm: Float32Array) => Promise<void> | void }
+  options?: { force?: boolean; prioritize?: boolean; onVocalPcm?: (vocalPcm: Float32Array, coveredSec?: number) => Promise<void> | void }
 ): Promise<BackingTrack | undefined> {
   const force = !!options?.force
   const startGen = generation.get(id) ?? 0
@@ -259,7 +345,18 @@ function matchLength(channels:Stereo, length:number):Stereo {
   }) as Stereo
 }
 
-/** Render a karaoke audio blob; separated tracks emit a sample-locked 4-channel WAV [backingL, backingR, originalL, originalR]. */
+/** Keep Karaoke piano guides in a clear lead register (>= E3) so voice-profile octave shifts never clash with bass instruments. */
+function karaokePianoSong(song:Song):Song {
+  if (song.kind==='demo') return song
+  const midis=song.phrases.flatMap(p=>p.notes.map(n=>n.midi)).filter(Number.isFinite).sort((a,b)=>a-b)
+  if (!midis.length) return song
+  let lift=0
+  const med=midis[midis.length>>1]!
+  while (med+lift<52) lift+=12
+  return lift ? transpose(song,lift) : song
+}
+
+/** Render a karaoke audio blob at 44.1 kHz; separated tracks emit a gain-matched 4-channel WAV [backingL, backingR, originalL, originalR]. */
 export async function performanceAudio(
   song:Song,
   shift:number,
@@ -270,16 +367,18 @@ export async function performanceAudio(
   signal:AbortSignal
 ):Promise<{blob:Blob;stemMix:boolean}> {
   if (source==='piano') {
-    const cue=playStudy(song,shift)
-    return {blob:new Blob([waveBytes([cue,cue],sampleRate)],{type:'audio/wav'}),stemMix:false}
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    return {blob:new Blob([waveBytes([cue,cue],musicRate)],{type:'audio/wav'}),stemMix:false}
   }
   if (source==='original') {
     const orig=await loadOriginal(song.id,raw)
     signal.throwIfAborted()
     const shifted=(shift ? await shiftMusic(orig,shift,signal) : orig) as Stereo
     if (!piano) return {blob:musicFile(shifted),stemMix:false}
-    const cue=await monoAt([playStudy(song,shift)],sampleRate,musicRate)
-    return {blob:musicFile(addMelody(shifted,cue)),stemMix:false}
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    const mixed=addMelody(shifted,cue)
+    limitJointPeak([mixed[0],mixed[1]])
+    return {blob:musicFile(mixed),stemMix:false}
   }
   if (!backing) throw new Error('Backing track is unavailable.')
   if (source==='instrumental') {
@@ -288,20 +387,28 @@ export async function performanceAudio(
     signal.throwIfAborted()
     const shifted=(shift ? await shiftMusic(music,shift,signal) : music) as Stereo
     if (!piano) return {blob:musicFile(shifted),stemMix:false}
-    const cue=await monoAt([playStudy(song,shift)],sampleRate,musicRate)
-    return {blob:musicFile(addMelody(shifted,cue)),stemMix:false}
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    const mixed=addMelody(shifted,cue)
+    limitJointPeak([mixed[0],mixed[1]])
+    return {blob:musicFile(mixed),stemMix:false}
   }
-  // Separated backing: pair backing and original into one 4-channel WAV for sample-accurate real-time vocal mixing.
+  // Separated backing: gain-match original to backing.gain so (1-v)*B + v*O keeps accompaniment level invariant across v in [0,1].
   const back=await decodeMusic(backing.audio)
   signal.throwIfAborted()
-  const orig=matchLength(await loadOriginal(song.id,raw),back[0].length)
+  const origRaw=matchLength(await loadOriginal(song.id,raw),back[0].length)
   signal.throwIfAborted()
+  const g=backing.gain && backing.gain>0 && backing.gain<1 ? backing.gain : 1
+  const orig:Stereo=g<1 ? [
+    Float32Array.from(origRaw[0],s=>s*g),
+    Float32Array.from(origRaw[1],s=>s*g)
+  ] : origRaw
   const four=shift ? await shiftMusic([back[0],back[1],orig[0],orig[1]],shift,signal) : [back[0],back[1],orig[0],orig[1]]
   let bPair:Stereo=[four[0]!,four[1]!], oPair:Stereo=[four[2]!,four[3]!]
   if (piano) {
-    const cue=await monoAt([playStudy(song,shift)],sampleRate,musicRate)
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
     bPair=addMelody(bPair,cue)
     oPair=addMelody(oPair,cue)
   }
+  limitJointPeak([bPair[0],bPair[1],oPair[0],oPair[1]])
   return {blob:new Blob([waveBytes([bPair[0],bPair[1],oPair[0],oPair[1]],musicRate)],{type:'audio/wav'}),stemMix:true}
 }

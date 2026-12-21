@@ -162,7 +162,7 @@ function unitsFor(phrase:Phrase): LyricToken[] {
 }
 
 /** Estimate syllable count for one CJK or Latin lyric token. */
-function syllableCount(text:string) {
+export function syllableCount(text:string) {
   const trimmed=text.trim()
   if (!trimmed) return 0
   const cjk=trimmed.match(ANY_CJK_GLOBAL_RE)?.length ?? 0
@@ -298,12 +298,23 @@ export function Karaoke({phrase,time,bpm,preview=false}:{phrase:Phrase;time:numb
   const tokens=useMemo(()=>unitsFor(phrase),[phrase])
   const rhythms=useMemo(()=>phraseSubdivisions(phrase,bpm),[phrase,bpm])
   const progress=preview ? 0 : lyricProgress(phrase,time,bpm)
+  const tempo=bpm && Number.isFinite(bpm) && bpm>0 ? Math.min(200,Math.max(50,bpm)) : 108
+  const beatSec=60/tempo
+  const isWordTimed=Boolean(phrase.words?.length && phrase.words.length===tokens.length)
+  const timed=phrase.words?.length ? phrase.words : phrase.cues
+  const hasTimed=Boolean(timed && timed.length===tokens.length)
+  const activeSpan=phrase.singEnd!==undefined && phrase.singEnd>phrase.start+.2
+    ? phrase.singEnd-phrase.start
+    : Math.min(Math.max(.2,phrase.end-phrase.start),expectedPhraseSpan(phrase.text,bpm).expected*1.2)
   return <>{tokens.map((token,i)=>{
     if (token.isSpace) return ' '
     const sung=!preview && progress>=token.end
     const active=!preview && !sung && progress>token.start
     const state=sung?'--sung':active?'--sweeping':''
-    const pct=100*(progress-token.start)/(token.end-token.start)
+    const rawFrac=Math.min(1,Math.max(0,(progress-token.start)/Math.max(1e-6,token.end-token.start)))
+    const tokDur=hasTimed ? Math.max(.04,timed![i]!.end-timed![i]!.start) : Math.max(.04,(token.end-token.start)*activeSpan)
+    const eased=isWordTimed ? rawFrac : tokDur<=beatSec*.68 ? 1-Math.pow(1-rawFrac,1.22) : tokDur>=beatSec*1.45 ? Math.pow(rawFrac,.9) : rawFrac
+    const pct=100*eased
     const mask='linear-gradient(90deg, #000 '+(pct*1.12-12)+'%, transparent '+pct*1.12+'%)'
     const text=token.text.trim()
     const r=rhythms[i]

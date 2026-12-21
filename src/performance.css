@@ -16,9 +16,9 @@
   background-image: repeating-linear-gradient(
     90deg,
     transparent 0,
-    transparent calc(100% / var(--phrase-beats) - 1.5px),
-    rgba(255, 255, 255, 0.28) calc(100% / var(--phrase-beats) - 1.5px),
-    rgba(255, 255, 255, 0.28) calc(100% / var(--phrase-beats))
+    transparent calc(var(--beat-pct) - 1.5px),
+    rgba(255, 255, 255, 0.28) calc(var(--beat-pct) - 1.5px),
+    rgba(255, 255, 255, 0.28) var(--beat-pct)
   );
 }
 .performance-rhythm {
@@ -61,7 +61,10 @@
 .performance-lyrics .cantabile-stage__token--sung .cantabile-stage__token-base,
 .performance-lyrics .cantabile-stage__token-fill { color: #ffbf96; }
 .performance-lyrics .cantabile-stage__token--sweeping .cantabile-stage__token-base { color: #fffaf7; }
-.performance-lyrics .cantabile-stage__token--sweeping .cantabile-stage__token-fill { color: #ffd0b0; }
+.performance-lyrics .cantabile-stage__token--sweeping .cantabile-stage__token-fill {
+  color: #ffd0b0;
+  text-shadow: 0 0 22px rgba(255, 194, 148, 0.56), 0 2px 14px rgba(7, 11, 26, 0.72);
+}
 .performance-lyrics .cantabile-stage__token[data-sub]::after { height: 3px; bottom: -0.10em; }
 .performance-lyrics .cantabile-stage__token[data-sub='2']::after { height: 2px; bottom: -0.06em; box-shadow: 0 4px 0 rgba(255, 206, 170, 0.52); }
 .performance-lyrics .cantabile-stage__token--sung[data-sub='2']::after,
@@ -86,5 +89,5 @@
 .performance-lyrics__empty { margin: 0; font-style: italic; font-size: clamp(1.1rem, 2vw, 1.65rem); color: rgba(214, 208, 248, 0.62); }
 .performance-lyrics__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @keyframes performance-phrase-in { from { opacity: 0.72; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-@media (max-height: 700px) { .performance-lyrics__line--far { display: none; } .performance-rhythm[data-groove] { height: 54px; } }
-@media (prefers-reduced-motion: reduce) { .performance-lyrics__current { animation: none; } .performance-lyrics__cue, .performance-lyrics__pip, .performance-rhythm { transition: none; } }
+@media (max-height: 750px) { .performance-lyrics__line--far { display: none; } .performance-rhythm[data-groove] { height: 54px; } }
+@media (prefers-reduced-motion: reduce) { .performance-lyrics__current { animation: none; } .performance-lyrics__cue, .performance-lyrics__pip, .performance-rhythm, .cantabile-stage__token--sweeping { transition: none; transform: none; } }

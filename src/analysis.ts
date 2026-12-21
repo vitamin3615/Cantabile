@@ -2,7 +2,7 @@ import type { Advice, Attempt, Lesson, LineResult, Metrics, Mode, Note, Phrase, 
 
 const MIN_FREQ = 62; // Allow C2 with a small margin for a singer's pitch variation.
 const MAX_FREQ = 1200;
-const MIN_LAG_FREQ = 1250;
+const MIN_LAG_FREQ = 1360;
 const RMS_MIN = 0.01;
 const YIN_FIRST_THRESHOLD = 0.12;
 const YIN_FALLBACK_THRESHOLD = 0.2;
@@ -183,11 +183,13 @@ function detectMidiInSlice(
   length: number,
   sampleRate: number,
   scratch?: YinScratch,
+  minFreq = MIN_FREQ,
 ): number | null {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0 || length < 32) return null;
 
+  const effMinFreq = clamp(minFreq, MIN_FREQ, 400);
   const minLag = Math.max(2, Math.floor(sampleRate / MIN_LAG_FREQ));
-  const maxLag = Math.min(Math.floor(length / 2), Math.ceil(sampleRate / MIN_FREQ));
+  const maxLag = Math.min(Math.floor(length / 2), Math.ceil(sampleRate / effMinFreq));
   if (maxLag <= minLag + 1) return null;
 
   const winW = length - maxLag;
@@ -312,7 +314,7 @@ function detectMidiInSlice(
   }
 
   const freq = sampleRate / (bestTau + delta);
-  if (freq < MIN_FREQ || freq > MAX_FREQ) return null;
+  if (freq < effMinFreq || freq > MAX_FREQ) return null;
   const midi = 69 + 12 * Math.log2(freq / 440);
   return Number.isFinite(midi) ? midi : null;
 }
@@ -321,23 +323,25 @@ function detectMidiInSlice(
  * Estimates the singing fundamental pitch in fractional MIDI from an audio frame using FFT-accelerated YIN.
  * @param samples Mono PCM audio samples in [-1, 1].
  * @param sampleRate Audio sample rate in Hz.
+ * @param minFreq Minimum allowed fundamental frequency in Hz (defaults to MIN_FREQ = 62 Hz).
  * @returns Fractional MIDI note number when voiced singing is detected, or null for silence/noise.
  */
-export function detectMidi(samples: Float32Array, sampleRate: number): number | null {
+export function detectMidi(samples: Float32Array, sampleRate: number, minFreq = MIN_FREQ): number | null {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length < 32) return null;
   const maxWin = Math.max(2048, nextPow2(Math.ceil(sampleRate * 0.05)));
   const len = Math.min(samples.length, maxWin);
   const start = samples.length > len ? (samples.length - len) >> 1 : 0;
-  return detectMidiInSlice(samples, start, len, sampleRate);
+  return detectMidiInSlice(samples, start, len, sampleRate, undefined, minFreq);
 }
 
 /**
  * Extracts a voiced pitch contour relative to 0 seconds from a recorded mono take.
  * @param samples Mono PCM audio samples for the take.
  * @param sampleRate Audio sample rate in Hz.
+ * @param minFreq Minimum allowed fundamental frequency in Hz (defaults to MIN_FREQ = 62 Hz).
  * @returns Sorted array of voiced pitch points with time in seconds relative to take start.
  */
-export function track(samples: Float32Array, sampleRate: number): Point[] {
+export function track(samples: Float32Array, sampleRate: number, minFreq = MIN_FREQ): Point[] {
   if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length < 32) return [];
 
   const targetWin = nextPow2(Math.ceil(sampleRate * 0.035));
@@ -351,12 +355,12 @@ export function track(samples: Float32Array, sampleRate: number): Point[] {
 
   if (samples.length <= winLen) {
     totalFrames = 1;
-    const midi = detectMidiInSlice(samples, 0, samples.length, sampleRate, scratch);
+    const midi = detectMidiInSlice(samples, 0, samples.length, sampleRate, scratch, minFreq);
     if (midi !== null) raw.push({ time: (samples.length * 0.5) / sampleRate, midi });
   } else {
     for (let start = 0; start + winLen <= samples.length; start += hop) {
       totalFrames++;
-      const midi = detectMidiInSlice(samples, start, winLen, sampleRate, scratch);
+      const midi = detectMidiInSlice(samples, start, winLen, sampleRate, scratch, minFreq);
       if (midi !== null) {
         raw.push({ time: (start + winLen * 0.5) / sampleRate, midi });
       }
@@ -486,7 +490,7 @@ function chooseOctaveShift(voicedPoints: Point[], notes: Note[]): number {
   return 0;
 }
 
-/** Evaluates coverage, pitch center accuracy, and onset timing for a single target note. */
+/** Evaluates coverage, pitch center accuracy, and speed-normalized physical onset timing for a single target note. */
 function evaluateNote(
   note: Note,
   prevNote: Note | null,
@@ -494,6 +498,7 @@ function evaluateNote(
   voicedPoints: Point[],
   octaveShift: number,
   step: number,
+  rate = 1,
 ): NoteEval {
   const dur = Math.max(0, note.end - note.start);
   if (dur <= 0) {
@@ -603,7 +608,7 @@ function evaluateNote(
   let timingScore: number | null = null;
   let offsetMs: number | null = null;
   if (onsetTime !== null) {
-    offsetMs = (onsetTime - note.start) * 1000;
+    offsetMs = ((onsetTime - note.start) / rate) * 1000;
     timingScore = 100 * Math.exp(-Math.pow(Math.abs(offsetMs) / 170, 1.7));
   }
 
@@ -617,6 +622,7 @@ function scoreNotes(
   voicedPoints: Point[],
   octaveShift: number,
   step: number,
+  rate = 1,
 ): RangeScore {
   let totalDur = 0;
   let totalCovered = 0;
@@ -630,7 +636,7 @@ function scoreNotes(
   for (let i = 0; i < notes.length; i++) {
     const note = notes[i]!;
     const prev = i > 0 ? notes[i - 1]! : null;
-    const ev = evaluateNote(note, prev, clusters, voicedPoints, octaveShift, step);
+    const ev = evaluateNote(note, prev, clusters, voicedPoints, octaveShift, step, rate);
     totalDur += ev.duration;
     totalCovered += ev.coveredDur;
     if (ev.pitchScore !== null && ev.signedCents !== null) {
@@ -672,9 +678,11 @@ function scoreNotes(
  * @param last Zero-based ending phrase index (inclusive).
  * @param allowOctave Accept a consistent octave shift in practice. Voice setup checks the actual register.
  * @param lines Optional output for the independent phrase scores from this same take.
+ * @param rate Playback speed multiplier used during recording so timing score reflects physical reaction error.
  * @returns Singing accuracy metrics including 0..100 pitch/timing/coverage, signed cents/offsetMs, voicedSeconds, and weakest phrase index.
  */
-export function analyze(points: Point[], song: Song, first: number, last: number, allowOctave = true, lines?: LineResult[]): Metrics {
+export function analyze(points: Point[], song: Song, first: number, last: number, allowOctave = true, lines?: LineResult[], rate = 1): Metrics {
+  const speed = Number.isFinite(rate) && rate > 0 ? clamp(rate, 0.25, 4) : 1;
   const phraseCount = song.phrases.length;
   if (phraseCount === 0) {
     return {
@@ -712,12 +720,14 @@ export function analyze(points: Point[], song: Song, first: number, last: number
 
   const selectedNotes: Note[] = [];
   let totalPhraseDur = 0;
+  let voicedInPhrases = 0;
   for (let i = lo; i <= hi; i++) {
     const phrase = song.phrases[i]!;
     totalPhraseDur += Math.max(0, phrase.end - phrase.start);
+    const phraseVoiced = computeVoicedSeconds(clusters, step, phrase.start, phrase.end);
+    voicedInPhrases += phraseVoiced;
     if (lines && !phrase.notes.length) {
-      const seconds = computeVoicedSeconds(clusters, step, phrase.start, phrase.end);
-      const coverage = seconds >= 0.08 ? clamp(Math.round(100 * seconds / (phrase.end - phrase.start)), 0, 100) : 0;
+      const coverage = phraseVoiced >= 0.08 ? clamp(Math.round(100 * phraseVoiced / (phrase.end - phrase.start)), 0, 100) : 0;
       lines.push({ index: i, pitch: null, timing: null, coverage });
     }
     for (const n of phrase.notes) {
@@ -728,11 +738,11 @@ export function analyze(points: Point[], song: Song, first: number, last: number
   }
   selectedNotes.sort((a, b) => a.start - b.start);
 
-  // When no guide notes exist in the selected range, report coverage/voicedSeconds only.
+  // When no guide notes exist in the selected range, measure coverage strictly inside evaluated phrase bounds (not inter-phrase rests).
   if (selectedNotes.length === 0) {
     const coverage =
-      totalPhraseDur > 0 && voicedSeconds >= 0.08
-        ? clamp(Math.round((voicedSeconds / totalPhraseDur) * 100), 0, 100)
+      totalPhraseDur > 0 && voicedInPhrases >= 0.08
+        ? clamp(Math.round((voicedInPhrases / totalPhraseDur) * 100), 0, 100)
         : 0;
     return {
       pitch: null,
@@ -746,7 +756,7 @@ export function analyze(points: Point[], song: Song, first: number, last: number
   }
 
   const octaveShift = allowOctave ? chooseOctaveShift(voicedPoints, selectedNotes) : 0;
-  const overall = scoreNotes(selectedNotes, clusters, voicedPoints, octaveShift, step);
+  const overall = scoreNotes(selectedNotes, clusters, voicedPoints, octaveShift, step, speed);
 
   let weakest: number | null = null;
   let pitchSpot: Metrics['pitchSpot'];
@@ -759,7 +769,7 @@ export function analyze(points: Point[], song: Song, first: number, last: number
         .sort((a, b) => a.start - b.start);
       if (pNotes.length === 0) continue;
 
-      const ps = scoreNotes(pNotes, clusters, voicedPoints, octaveShift, step);
+      const ps = scoreNotes(pNotes, clusters, voicedPoints, octaveShift, step, speed);
       lines?.push({ index: i, pitch: ps.pitch, timing: ps.timing, coverage: ps.coverage });
       if (!measured) continue;
       let phraseScore: number;
@@ -792,8 +802,55 @@ export function analyze(points: Point[], song: Song, first: number, last: number
   };
 }
 
-/** Segments a tracked pitch contour into discrete, non-overlapping guide melody notes. */
-function segmentNotes(points: Point[], duration: number): Note[] {
+const SCALE_TEMPLATES: readonly (readonly number[])[] = [
+  [0, 2, 4, 5, 7, 9, 11], // Major / natural minor
+  [0, 2, 3, 5, 7, 8, 11], // Harmonic minor
+];
+
+/** Applies a 2nd-order Butterworth high-pass biquad filter at cutoffHz to attenuate sub-vocal bass rumble. */
+export function highPass2(samples: Float32Array, sampleRate: number, cutoffHz: number): Float32Array {
+  const out = new Float32Array(samples.length);
+  if (samples.length === 0 || !Number.isFinite(sampleRate) || sampleRate <= cutoffHz * 2) {
+    out.set(samples);
+    return out;
+  }
+  const w0 = (2 * Math.PI * cutoffHz) / sampleRate;
+  const cosw = Math.cos(w0);
+  const alpha = Math.sin(w0) * Math.SQRT1_2;
+  const a0 = 1 + alpha;
+  const b0 = ((1 + cosw) * 0.5) / a0;
+  const b1 = -(1 + cosw) / a0;
+  const b2 = b0;
+  const a1 = (-2 * cosw) / a0;
+  const a2 = (1 - alpha) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x0 = samples[i]!;
+    const y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    out[i] = y0;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+  }
+  return out;
+}
+
+/** Computes RMS amplitude of samples within [startSec, endSec]. */
+function sliceRms(samples: Float32Array, sampleRate: number, startSec: number, endSec: number): number {
+  const a = Math.max(0, Math.floor(startSec * sampleRate));
+  const b = Math.min(samples.length, Math.ceil(endSec * sampleRate));
+  if (b <= a) return 0;
+  let sq = 0;
+  for (let i = a; i < b; i++) {
+    const v = samples[i]!;
+    sq += v * v;
+  }
+  return Math.sqrt(sq / (b - a));
+}
+
+/** Segments a tracked pitch contour into clean, key-aware, non-overlapping guide melody notes. */
+function segmentNotes(points: Point[], duration: number, samples?: Float32Array, sampleRate?: number): Note[] {
   if (points.length === 0 || duration <= 0) return [];
 
   const step = estimateFrameStep(points);
@@ -812,8 +869,16 @@ function segmentNotes(points: Point[], duration: number): Note[] {
     return { time: p.time, midi: p.midi };
   });
 
+  interface RawSegment {
+    start: number;
+    end: number;
+    center: number;
+    midi: number;
+    rms: number;
+  }
+
   const gapSplit = Math.max(0.075, step * 3.0);
-  const rawNotes: Note[] = [];
+  const rawNotes: RawSegment[] = [];
   let segStart = smoothed[0]!.time;
   let segEnd = smoothed[0]!.time;
   let segMidis: number[] = [smoothed[0]!.midi];
@@ -824,7 +889,8 @@ function segmentNotes(points: Point[], duration: number): Note[] {
     const end = Math.min(duration, segEnd + step * 0.5);
     if (end - start >= 0.07 && segMidis.length >= 2) {
       const center = segMidis.length >= 5 ? trimmedMean(segMidis, 0.2) : median(segMidis);
-      rawNotes.push({ start, end, midi: Math.round(center) });
+      const rms = samples && sampleRate ? sliceRms(samples, sampleRate, start, end) : 1;
+      rawNotes.push({ start, end, center, midi: Math.round(center), rms });
     }
   };
 
@@ -845,11 +911,92 @@ function segmentNotes(points: Point[], duration: number): Note[] {
   }
   flush();
 
-  // Merge adjacent identical-pitch fragments separated by tiny gaps and ensure non-overlap.
+  if (rawNotes.length === 0) return [];
+
+  // 1. Dynamic vocal activity gate: reject faint separation bleed during instrumental intros or solos.
+  let active = rawNotes;
+  if (samples && sampleRate && rawNotes.length >= 4) {
+    const sortedRms = rawNotes.map((n) => n.rms).sort((a, b) => a - b);
+    const p90Rms = sortedRms[Math.min(sortedRms.length - 1, Math.floor(sortedRms.length * 0.9))]!;
+    if (p90Rms > RMS_MIN * 2.5) {
+      const gate = Math.max(RMS_MIN, p90Rms * 0.10);
+      const gated = rawNotes.filter((n) => n.rms >= gate);
+      if (gated.length > 0) active = gated;
+    }
+  }
+
+  // 2. Absorb brief vocal attack scoops and release fall-offs (< 140 ms) into their adjacent steady note.
+  const kept: RawSegment[] = [];
+  for (let i = 0; i < active.length; i++) {
+    const cur = { ...active[i]! };
+    const dur = cur.end - cur.start;
+    const prev = kept[kept.length - 1];
+    const next = active[i + 1];
+    if (dur < 0.14) {
+      const nextDur = next ? next.end - next.start : 0;
+      const prevDur = prev ? prev.end - prev.start : 0;
+      if (next && next.start - cur.end <= 0.08 && nextDur >= 0.2 && Math.abs(next.center - cur.center) <= 2.2) {
+        next.start = cur.start;
+        continue;
+      }
+      if (prev && cur.start - prev.end <= 0.08 && prevDur >= 0.2 && Math.abs(prev.center - cur.center) <= 2.2) {
+        prev.end = cur.end;
+        continue;
+      }
+      if (dur < 0.095 && active.length >= 4) continue;
+    }
+    kept.push(cur);
+  }
+
+  // 3. Infer dominant major/harmonic-minor key and snap only short (< 180 ms) or off-center out-of-scale blips.
+  const pcDur = new Float64Array(12);
+  let totalDur = 0;
+  for (const n of kept) {
+    const d = Math.max(0, n.end - n.start);
+    pcDur[((n.midi % 12) + 12) % 12]! += d;
+    totalDur += d;
+  }
+  let distinctPc = 0;
+  for (let p = 0; p < 12; p++) if (pcDur[p]! > 0.05) distinctPc++;
+  if (totalDur >= 3.5 && distinctPc >= 4) {
+    let bestRoot = -1;
+    let bestTemplate: readonly number[] | null = null;
+    let bestCov = 0;
+    for (const template of SCALE_TEMPLATES) {
+      for (let root = 0; root < 12; root++) {
+        let cov = 0;
+        for (const s of template) cov += pcDur[(root + s) % 12]!;
+        if (cov > bestCov) {
+          bestCov = cov;
+          bestRoot = root;
+          bestTemplate = template;
+        }
+      }
+    }
+    if (bestRoot >= 0 && bestTemplate && bestCov / totalDur >= 0.82) {
+      const inScale = new Uint8Array(12);
+      for (const s of bestTemplate) inScale[(bestRoot + s) % 12] = 1;
+      for (const n of kept) {
+        const pc = ((n.midi % 12) + 12) % 12;
+        const dur = n.end - n.start;
+        if (!inScale[pc] && (dur < 0.18 || Math.abs(n.center - n.midi) >= 0.22)) {
+          const lo = n.midi - 1;
+          const hi = n.midi + 1;
+          const loOk = inScale[((lo % 12) + 12) % 12] === 1;
+          const hiOk = inScale[((hi % 12) + 12) % 12] === 1;
+          if (loOk && hiOk) n.midi = Math.abs(n.center - lo) <= Math.abs(n.center - hi) ? lo : hi;
+          else if (loOk) n.midi = lo;
+          else if (hiOk) n.midi = hi;
+        }
+      }
+    }
+  }
+
+  // 4. Merge adjacent identical-pitch fragments across brief unvoiced consonant gaps and ensure non-overlap.
   const merged: Note[] = [];
-  for (const n of rawNotes) {
+  for (const n of kept) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.midi === n.midi && n.start - prev.end <= 0.07) {
+    if (prev && prev.midi === n.midi && n.start - prev.end <= 0.11) {
       prev.end = Math.max(prev.end, n.end);
     } else {
       const start = prev ? Math.max(prev.end, n.start) : n.start;
@@ -1126,20 +1273,22 @@ function splitPhrases(
 /**
  * Generates an offline practice lesson from local mono audio with tempo estimation,
  * guide melody note segmentation, and automatic short musical phrase splitting preserving full duration.
- * @param samples Mono PCM audio samples of the song.
+ * @param samples Mono PCM audio samples of the song or isolated vocal stem.
  * @param sampleRate Audio sample rate in Hz.
  * @param title Display title for the lesson.
+ * @param isIsolatedVocal When true, preserves full bass/baritone vocal range down to 62 Hz; when false, filters out bass instruments below 130 Hz.
  * @returns Structured Lesson with estimated bpm, empty lyric text per phrase, and full-duration phrase coverage.
  */
-export function offlineLesson(samples: Float32Array, sampleRate: number, title: string): Lesson {
+export function offlineLesson(samples: Float32Array, sampleRate: number, title: string, isIsolatedVocal = false): Lesson {
   const cleanTitle = title.trim() || 'Untitled';
   if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length === 0) {
     return { title: cleanTitle, artist: '', bpm: 120, phrases: [] };
   }
 
   const duration = samples.length / sampleRate;
-  const points = track(samples, sampleRate);
-  const notes = segmentNotes(points, duration);
+  const filtered = highPass2(samples, sampleRate, isIsolatedVocal ? 55 : 145);
+  const points = track(filtered, sampleRate, isIsolatedVocal ? MIN_FREQ : 130);
+  const notes = segmentNotes(points, duration, samples, sampleRate);
   const hopSamples = Math.max(1, Math.round(sampleRate * HOP_SECONDS));
   const hopSec = hopSamples / sampleRate;
   const rmsEnv = computeRmsEnvelope(samples, hopSamples);

@@ -488,6 +488,38 @@ describe('offlineLesson', () => {
     }
     assert.ok(covered >= 7.8, `expected sustained note coverage >= 7.8s, got ${covered}`);
   });
+
+  it('ignores loud electric bass fundamentals and absorbs brief out-of-key vocal scoops', () => {
+    const vocalNotes: Note[] = [
+      { start: 0.2, end: 0.8, midi: 62 },  // D4
+      { start: 0.85, end: 1.45, midi: 64 }, // E4
+      { start: 1.5, end: 2.1, midi: 62 },  // D4
+      { start: 2.15, end: 2.25, midi: 58 }, // 100 ms Bb3 attack scoop into B3
+      { start: 2.25, end: 2.95, midi: 59 }, // B3
+      { start: 3.05, end: 3.75, midi: 55 }, // G3
+      { start: 3.8, end: 4.45, midi: 57 }, // A3
+      { start: 4.5, end: 5.2, midi: 62 },  // D4
+    ];
+    const totalDur = 5.6;
+    const vocal = renderNotes(vocalNotes, totalDur, SR);
+    const bass = synthTone(40, totalDur, SR, 0.22, [1, 0.75, 0.5, 0.3]); // E2 (82.4 Hz) with rich harmonics
+    const mix = Float32Array.from(vocal, (v, i) => v + (bass[i] ?? 0));
+    const lesson = offlineLesson(mix, SR, 'Vocal over Bass');
+    const extracted = lesson.phrases.flatMap((p) => p.notes);
+    assert.ok(extracted.length >= 5, `expected vocal guide notes, got ${extracted.length}`);
+    assert.ok(
+      extracted.every((n) => n.midi >= 48),
+      `expected zero bass notes below C3 (48), got ${extracted.map((n) => n.midi).join(',')}`,
+    );
+    assert.ok(
+      extracted.every((n) => n.midi !== 58),
+      `expected 100ms Bb3 scoop absorbed/snapped, got ${extracted.map((n) => n.midi).join(',')}`,
+    );
+    const unique = new Set(extracted.map((n) => n.midi));
+    for (const expectedMidi of [55, 57, 59, 62, 64]) {
+      assert.ok(unique.has(expectedMidi), `missing expected vocal MIDI ${expectedMidi} in [${[...unique].join(',')}]`);
+    }
+  });
 });
 
 describe('advise', () => {

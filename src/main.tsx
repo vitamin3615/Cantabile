@@ -18,7 +18,7 @@ import { clock, media, modes, readLibrary, sampleRate, span, wav } from './lesso
 import type { Entry } from './lesson'
 import type { Settings } from './bridge'
 import type { Attempt, Clip, Lesson, LineResult, Metrics, Mode, Point, Song, Stereo, VoiceSettings } from './types'
-import { cancelBacking, ensureBacking, getSeparationSnapshot, setRecordingBusy, subscribeSeparation } from './performanceAudio'
+import { cancelBacking, ensureBacking, getSeparationSnapshot, recoverVocalPcm, subscribeSeparation } from './performanceAudio'
 import { decodeMusic, listen, monoAt, record, scan } from './audio'
 import { musicRate } from './backing'
 import { advise, analyze, formatTime } from './analysis'
@@ -83,6 +83,8 @@ function App() {
   const [revision,reload] = useState(0)
   const [notice,setNotice] = useState('')
   const vocalCache = useRef(new Map<string, Float32Array>())
+  const openSeq = useRef(0)
+  const refineSeq = useRef(new Map<string, number>())
   const entry = entries.find(e=>e.song.id===current)!
   const attempts = entries.flatMap(e=>e.history.map(a=>({song:e.song,earlier:(a.mapRevision??0)!==(e.mapRevision??0),...a}))).sort((a,b)=>b.at-a.at)
   useEffect(()=>{void window.studio.status().then(setConfig)},[])
@@ -94,45 +96,97 @@ function App() {
     }
     catch { setError('Storage full. The latest changes could not be saved. Remove an unused song to free space.') }
   },[entries])
-  /** Refine a locally estimated melody guide and sub-line vocal cues from isolated vocals when real singing is present. */
-  async function refineGuide(id:string, title:string, raw:Float32Array, vocalPcm:Float32Array) {
+  /** Refine a locally estimated melody guide and sub-line vocal cues from isolated vocals with monotonic ordering. */
+  async function refineGuide(id:string, title:string, raw:Float32Array, vocalPcm:Float32Array, coveredSec?:number) {
+    const targetCover=coveredSec ?? Infinity
+    if ((refineSeq.current.get(id) ?? 0)>=targetCover) return
+    const rawSlice=coveredSec!==undefined ? raw.subarray(0,vocalPcm.length) : raw
     const vocalLevel=rms(vocalPcm)
-    if (vocalLevel<.025 || vocalLevel<.15*rms(raw)) return
-    vocalCache.current.set(id,vocalPcm)
-    try { await media(id+':vocals',vocalPcm) } catch {}
+    if (vocalLevel<.02 || vocalLevel<.14*rms(rawSlice)) return
+    if (coveredSec===undefined) {
+      vocalCache.current.set(id,vocalPcm)
+      try { await media(id+':vocals',vocalPcm) } catch {}
+    }
     let refined:Lesson|undefined
-    try { refined=await scan<Lesson>(vocalPcm,title) } catch {}
+    try { refined=await scan<Lesson>(vocalPcm,title,true) } catch {}
+    if ((refineSeq.current.get(id) ?? 0)>=targetCover) return
+    refineSeq.current.set(id,targetCover)
     setEntries(old=>old.map(e=>{
       if (e.song.id!==id) return e
       let nextSong=e.song
-      if (refined?.phrases.some(p=>p.notes.length) && e.method==='estimated' && e.history.length===0 && (e.mapRevision??0)===0) {
-        const base={...e.song,guide:undefined,phrases:refined.phrases}
-        nextSong=withGuide(base,mapLines(base,e.song.phrases))
+      let bumped=false
+      if (refined?.phrases.some(p=>p.notes.length) && e.method==='estimated') {
+        if (coveredSec===undefined) {
+          const prevSig=JSON.stringify(e.song.phrases.map(p=>p.notes))
+          const base={...e.song,guide:refined.phrases.flatMap(p=>p.notes),phrases:[]}
+          nextSong=withGuide(base,mapLines(base,e.song.phrases))
+          const nextSig=JSON.stringify(nextSong.phrases.map(p=>p.notes))
+          bumped=e.history.length>0 && prevSig!==nextSig
+        } else if (e.history.length===0) {
+          const cutoff=coveredSec-.25
+          const partialNotes=refined.phrases.flatMap(p=>p.notes)
+            .filter(n=>n.start<cutoff)
+            .map(n=>n.end>cutoff ? {...n,end:cutoff} : n)
+            .filter(n=>n.end>n.start+.04)
+          const oldNotes=(e.song.guide ?? e.song.phrases.flatMap(p=>p.notes))
+            .filter(n=>n.end>cutoff)
+            .map(n=>n.start<cutoff ? {...n,start:cutoff} : n)
+            .filter(n=>n.end>n.start+.04)
+          const base={...e.song,guide:[...partialNotes,...oldNotes],phrases:[]}
+          nextSong=withGuide(base,mapLines(base,e.song.phrases))
+        }
       }
-      return {...e,song:withVocalCues(nextSong,vocalPcm,true)}
+      if (coveredSec===undefined) {
+        nextSong=withVocalCues(nextSong,vocalPcm,true)
+      } else {
+        const cutoff=coveredSec-.25
+        const partialSong=withVocalCues({...nextSong,phrases:nextSong.phrases.filter(p=>p.end<=cutoff)},vocalPcm,true)
+        let k=0
+        nextSong={...nextSong,phrases:nextSong.phrases.map((p,i)=>p.end<=cutoff
+          ? partialSong.phrases[k++]!
+          : {...p,cues:e.song.phrases[i]?.cues,singEnd:e.song.phrases[i]?.singEnd})}
+      }
+      return {
+        ...e,
+        song:nextSong,
+        ...(coveredSec===undefined ? {vocalRefined:true} : {}),
+        ...(bumped ? {mapRevision:(e.mapRevision??0)+1} : {})
+      }
     }))
   }
   /** Start background vocal separation for an uploaded song unless a backing is already saved. */
   function startSeparation(song:Song, audio:Float32Array) {
     if (song.kind!=='file') return
-    void ensureBacking(song.id,audio,{onVocalPcm:vocalPcm=>refineGuide(song.id,song.title,audio,vocalPcm)})
+    void ensureBacking(song.id,audio,{onVocalPcm:(vocalPcm,coveredSec)=>refineGuide(song.id,song.title,audio,vocalPcm,coveredSec)})
   }
-  /** Load a local reference or switch to a public video, optionally with newly prepared samples. */
+  /** Load a local reference or switch to a public video, ignoring stale loads after rapid song switches. */
   async function open(item: Entry, samples?: Float32Array, notice='', choose=false, channels?: Stereo) {
+    const ticket=++openSeq.current
     try {
       const song = item.song
       const audio = song.kind==='demo' ? playStudy(song) : song.kind==='file' ? samples ?? await media(song.id) : undefined
+      if (ticket!==openSeq.current) return
       if (song.kind==='file' && !audio) throw new Error('This reference is missing. Import the song again.')
       const hiRes = song.kind==='file' ? (channels ?? await media<Blob>(song.id+':stereo').then(b=>b?decodeMusic(b):undefined).catch(()=>undefined)) : undefined
+      if (ticket!==openSeq.current) return
       if (song.kind==='file' && audio) {
         let vocal = vocalCache.current.get(song.id)
         if (!vocal) {
           vocal = await media<Float32Array>(song.id+':vocals').catch(()=>undefined)
+          if (ticket!==openSeq.current) return
           if (vocal) vocalCache.current.set(song.id,vocal)
         }
         const synced = withVocalCues(song,vocal ?? audio,!!vocal)
         if (synced!==song) setEntries(old=>old.map(e=>e.song.id===song.id ? {...e,song:synced} : e))
+        if (!vocal) {
+          void recoverVocalPcm(song.id,audio).then(recovered=>{
+            if (recovered) void refineGuide(song.id,song.title,audio,recovered)
+          })
+        } else if (item.method==='estimated' && !item.vocalRefined) {
+          void refineGuide(song.id,song.title,audio,vocal)
+        }
       }
+      if (ticket!==openSeq.current) return
       setPcm(audio)
       setStereo(hiRes)
       setCurrent(song.id)
@@ -141,7 +195,11 @@ function App() {
       setDialog(choose?'Find lyrics':undefined)
       reload(n=>n+1)
       if (song.kind==='file' && audio) startSeparation(song,audio)
-    } catch(e) { setError(message(e)) }
+    } catch(e) { if (ticket===openSeq.current) setError(message(e)) }
+  }
+  /** Append one completed practice attempt by song ID without overwriting concurrent guide refinements. */
+  function appendAttempt(id:string, attempt:Attempt) {
+    setEntries(old=>old.map(e=>e.song.id===id ? {...e,history:[...e.history,attempt]} : e))
   }
   /** Replace the active song after a take or lyric edit. */
   function change(item: Entry) {
@@ -173,9 +231,10 @@ function App() {
     const id=removing.song.id
     cancelBacking(id)
     vocalCache.current.delete(id)
+    refineSeq.current.delete(id)
     await Promise.all([media(id,null),media(id+':stereo',null),media(id+':backing',null),media(id+':vocals',null)])
-    setEntries(entries.filter(e=>e!==removing))
-    if (removing===entry) {setCurrent(demo.id); setPcm(study); setStereo(undefined)}
+    setEntries(old=>old.filter(e=>e.song.id!==id))
+    if (removing.song.id===current) {setCurrent(demo.id); setPcm(study); setStereo(undefined)}
     setDialog(undefined)
   }
   return <>
@@ -195,8 +254,8 @@ function App() {
     <main className="wrap">
       {error && <div role="alert" className="warning">{error}<button onClick={()=>setError('')}><X/></button></div>}
       {page==='Studio' && <Studio key={current+revision} entry={entry} pcm={pcm} stereo={stereo} ai={config.enabled}
-        update={change} voice={voice} show={setDialog} blocked={!!dialog} notice={notice}
-        onVocalGuide={entry.song.kind==='file' && pcm ? vocalPcm=>refineGuide(entry.song.id,entry.song.title,pcm,vocalPcm) : undefined}/>}
+        update={change} addAttempt={appendAttempt} voice={voice} show={setDialog} blocked={!!dialog} notice={notice}
+        onVocalGuide={entry.song.kind==='file' && pcm ? (vocalPcm,coveredSec)=>refineGuide(entry.song.id,entry.song.title,pcm,vocalPcm,coveredSec) : undefined}/>}
       {page==='Library' && <section className="browse"><h1>Your library</h1>
         <div className="panel">{entries.map(item=><div className="library row" key={item.song.id}>
           <button className="pick row" onClick={()=>open(item)}>
@@ -227,9 +286,13 @@ function App() {
       {dialog==='Add song' && <ImportSong config={config} add={(item,audio,notice,choose,channels)=>{
         setEntries(old=>[...old,item]);void open(item,audio,notice,choose,channels)
       }}/>}
-      {dialog==='Find lyrics' && <FindLyrics entry={entry} pcm={pcm} ai={config.enabled} save={saveLyrics}/>}
-      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} pcm={pcm} save={(song,edited)=>{
-        saveLyrics(remap(entry,song,edited??entry.lyrics))
+      {dialog==='Find lyrics' && <FindLyrics entry={entry} pcm={vocalCache.current.get(entry.song.id) ?? pcm} ai={config.enabled} save={saveLyrics}/>}
+      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} pcm={vocalCache.current.get(entry.song.id) ?? pcm} save={(song,edited)=>{
+        const notesEdited=song.phrases.length===entry.song.phrases.length &&
+          song.phrases.some((p,i)=>p.notes.length===entry.song.phrases[i]?.notes.length &&
+            p.notes.some((n,j)=>n.midi!==entry.song.phrases[i]!.notes[j]!.midi))
+        const remapped=remap(entry,song,edited??entry.lyrics)
+        saveLyrics(notesEdited && entry.method==='estimated' ? {...remapped,method:'manual'} : remapped)
       }}/>}
       {dialog==='Remove song' && <div className="form"><p>Remove {removing?.song.title}, its local copy and practice history? Your original file stays in place.</p>
         <button className="primary" onClick={remove}>Remove from library</button></div>}
@@ -238,9 +301,10 @@ function App() {
 }
 
 /** Run one song's listen, record, review and adaptive practice loop. */
-function Studio({entry,pcm:raw,stereo,ai,voice,update,show,blocked,notice,onVocalGuide}: {
-  notice:string; onVocalGuide?:(vocalPcm:Float32Array)=>Promise<void>|void
-  entry:Entry; pcm?:Float32Array; stereo?:Stereo; ai:boolean; voice:VoiceSettings; update:(item:Entry)=>void; show:(d:Dialog)=>void; blocked:boolean
+function Studio({entry,pcm:raw,stereo,ai,voice,update,addAttempt,show,blocked,notice,onVocalGuide}: {
+  notice:string; onVocalGuide?:(vocalPcm:Float32Array,coveredSec?:number)=>Promise<void>|void
+  entry:Entry; pcm?:Float32Array; stereo?:Stereo; ai:boolean; voice:VoiceSettings
+  update:(item:Entry)=>void; addAttempt:(id:string, attempt:Attempt)=>void; show:(d:Dialog)=>void; blocked:boolean
 }) {
   const [keyOpen,setKeyOpen] = useState(false)
   const [performing,setPerforming] = useState(false)
@@ -295,8 +359,8 @@ function Studio({entry,pcm:raw,stereo,ai,voice,update,show,blocked,notice,onVoca
   const scope = mode==='full' ? 'Full song' : (first===last ? 'Phrase '+(first+1) : 'Phrases '+(first+1)+'–'+(last+1))
   const nextLabel = plan && (plan.nextMode==='full' ? 'Full song' : modes[plan.nextMode]+' '+(plan.nextPhrase+1))
   useEffect(()=>()=>{live.current=false;stop.current?.()},[])
-  useEffect(()=>{setRecordingBusy(recording);return ()=>setRecordingBusy(false)},[recording])
   useEffect(()=>{if(blocked && stop.current) halt()},[blocked])
+  useEffect(()=>{piano.current=undefined},[song,shift])
   useEffect(()=>{
     currentKey.current=practiceKey
     piano.current=undefined
@@ -388,9 +452,8 @@ function Studio({entry,pcm:raw,stereo,ai,voice,update,show,blocked,notice,onVoca
       const track = (await scan<Point[]>(samples)).map(p=>({...p,time:start+p.time*rate}))
       if (!live.current) return
       const lines:LineResult[]=[]
-      const metrics = analyze(track,song,first,last,true,lines)
+      const metrics = analyze(track,song,first,last,true,lines,rate)
       metrics.voicedSeconds = Math.round(metrics.voicedSeconds / rate * 100) / 100
-      if (metrics.offsetMs !== null) metrics.offsetMs = Math.round(metrics.offsetMs / rate)
       setPoints(track)
       let advice=advise(song,mode,first,last,metrics,history,voice.profile), usedAI=false
       if(ai && metrics.voicedSeconds>=.1) {
@@ -411,7 +474,7 @@ function Studio({entry,pcm:raw,stereo,ai,voice,update,show,blocked,notice,onVoca
       }
       if (!live.current) return
       const result:Attempt={at:Date.now(),mode,first,last,metrics,ai:usedAI,advice,shift,drill,lines,mapRevision:entry.mapRevision}
-      update({...entry,history:[...entry.history,result]})
+      addAttempt(entry.song.id,result)
       // A retake of the voice check may have changed key while cloud coaching was pending.
       if (currentKey.current!==practiceKey) return
       setTake({pcm:samples,points:track,rate,attempt:result})

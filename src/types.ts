@@ -39,7 +39,7 @@ export interface Attempt {
 }
 export interface Clip { bytes: Uint8Array; mime: 'audio/wav'|'audio/mpeg' }
 export type Stereo = [Float32Array,Float32Array]
-export interface BackingTrack { audio:Blob; kind:'separated'|'instrumental' }
+export interface BackingTrack { audio:Blob; kind:'separated'|'instrumental'; gain?:number }
 export interface CoachRequest {
   song: Song; mode: Mode; first: number; last: number; metrics: Metrics; history: Attempt[]
   lines?: LineResult[]

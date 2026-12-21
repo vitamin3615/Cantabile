@@ -56,7 +56,7 @@ export function waveBytes(channels:Float32Array[], rate:number) {
   const pcm = new Int16Array(bytes.buffer, 44)
   for(let side=0;side<count;side++) {
     const samples=channels[side]
-    for (let i=0; i<samples.length; i++) pcm[i*count+side] = Math.min(1,Math.max(-1,samples[i]))*32767
+    for (let i=0; i<samples.length; i++) pcm[i*count+side] = Math.round(Math.min(1,Math.max(-1,samples[i]!))*32767)
   }
   return bytes
 }
@@ -66,6 +66,8 @@ export interface Entry {
   lyrics?: LyricInfo; mapRevision?: number
   // A number pins a song to that key. No override follows the voice profile.
   shift?: number
+  // True once locally estimated guide notes have been refined from an isolated vocal stem.
+  vocalRefined?: boolean
 }
 
 /** Read previous song metadata and feedback, leaving recordings in memory only. */

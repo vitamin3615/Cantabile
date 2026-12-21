@@ -71,8 +71,15 @@ export function PerformanceLyrics({ song, time, analyser, playing = false, volum
   const currentQuick = hasQuickSubdivision(current, bpm)
   const nextQuick = hasQuickSubdivision(next, bpm)
   const currentSingEnd = current.singEnd ?? current.words?.at(-1)?.end ?? current.cues?.at(-1)?.end ?? current.end
-  const phraseBeats = Math.round(Math.max(0.5, currentSingEnd - current.start) / beatSec)
-  const showBeats = phraseBeats >= 2 && phraseBeats <= 16
+  const phraseSpan = Math.max(0.2, currentSingEnd - current.start)
+  const phraseBeats = phraseSpan / beatSec
+  const showBeats = phraseBeats >= 1.8 && phraseBeats <= 16.5
+  const beatPct = `${((beatSec / phraseSpan) * 100).toFixed(4)}%`
+  const beatRailFill = inSoloTail || time <= current.start
+    ? 0
+    : showBeats
+      ? clamp01((time - current.start) / phraseSpan)
+      : phraseFill
 
   return (
     <section className='performance-lyrics' aria-label='Performance lyrics'>
@@ -97,8 +104,8 @@ export function PerformanceLyrics({ song, time, analyser, playing = false, volum
           </div>
           <PerformanceRhythm analyser={analyser} playing={playing} volume={volume} time={time} bpm={bpm} groove={inGroove} />
           <div className='performance-lyrics__bar performance-lyrics__bar--phrase' data-beats={showBeats ? '' : undefined}
-            style={showBeats ? ({ '--phrase-beats': phraseBeats } as CSSProperties) : undefined} aria-hidden='true'>
-            <div className='performance-lyrics__bar-fill' style={{ transform: `scaleX(${phraseFill})` }} />
+            style={showBeats ? ({ '--beat-pct': beatPct } as CSSProperties) : undefined} aria-hidden='true'>
+            <div className='performance-lyrics__bar-fill' style={{ transform: `scaleX(${beatRailFill})` }} />
           </div>
         </div>
         <div className='performance-lyrics__next' aria-hidden='true'>

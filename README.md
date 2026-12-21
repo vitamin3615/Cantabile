@@ -18,7 +18,7 @@ The check estimates a comfortable practice range from your chosen notes. Pitch v
 
 **Fit songs to my voice** separates octave register from musical key: it places target melody notes in a comfortable octave (`-1 oct`, `+1 oct`, etc.) first and shifts the audio track by at most ±6 semitones (staying in **Original** key whenever an octave difference fits). A melody wider than that range may still have difficult notes. Rest on those notes if needed.
 
-Open **My key** or **Key** beside the practice modes. **Hear track** previews a shifted 44.1 kHz stereo file. **Preview melody** plays the guide on piano in your octave. Choose **Original key**, set a manual key, or use **Follow my voice**. Press **Apply key**. Pinned keys survive a new voice check.
+Open **My key** or **Key** beside the practice modes. **Hear track** previews a shifted 44.1 kHz stereo file; **Preview melody** previews the isolated, key-cleaned piano melody in the chosen key. Choose **Original key**, set a manual key, or use **Follow my voice**. Press **Apply key**. Pinned keys survive a new voice check.
 
 Local recordings play in 44.1 kHz stereo and change pitch without changing tempo, lyric timing or the source file. Large manual shifts can still color vocals. YouTube video stays in its original key. A shifted YouTube lesson uses a piano rendering of the mapped melody. A link without mapped notes needs a melody before it can be transposed.
 
@@ -26,13 +26,13 @@ Local recordings play in 44.1 kHz stereo and change pitch without changing tempo
 
 1. Try **Vocal Warm-up** in Library or start with **Evening Light**, an original piano study. Automatic fitting starts the warm-up on your easy note and adjusts its intervals. Uploaded songs keep their intervals.
 2. Choose a lyric line. Select **Listen**, then **Sing**. Enter after four clicks. The lavender bars show target pitches. The coral line follows your voice.
-3. Turn on **Piano** next to **Guide** on uploaded or YouTube songs to hear the clean piano melody in your exact octave when you press **Listen**. Turn on **Guide** for piano notes while you sing. Select the **BPM** button for a metronome. Speed changes preserve reference pitch.
+3. Turn on **Guide** for quiet cue notes while you sing, or **Piano** to hear the key-cleaned melody on piano during **Listen**. Select the **BPM** button for a metronome. Speed changes preserve reference pitch and physical onset timing scores.
 4. Review your take. When a missed pitch is clear, **Compare piano and voice** plays the target followed by the matching part of your take. A semitone equals 100 cents.
 5. Try the suggested exercise. **Auto mode** chooses the next line, a section of up to three lines, or a full performance. Turn it off to stay on the current passage. **Progress** shows takes in every key. The coach compares attempts in the current key.
 
 ## Your songs
 
-Use **Add song** for MP3, MP4 with a supported audio track, M4A, WAV or a public YouTube URL. MP4 imports use the audio track. Uploaded audio files automatically run local HT-Demucs vocal separation in the background (pausing during microphone takes) so their Karaoke backing track and **Vocal volume** slider are ready without extra clicks, and also refine locally estimated melody guides when clear singing is detected. Choose **Set up Gemini** before importing for automatic lyric transcription and vocal mapping. On a narrow window, use the sliders icon.
+Use **Add song** for MP3, MP4 with a supported audio track, M4A, WAV or a public YouTube URL. MP4 imports use the audio track. Uploaded audio files automatically run local HT-Demucs vocal separation in the background (pausing during microphone takes and never interrupting active playback) so their Karaoke backing track and **Vocal volume** slider are ready without extra clicks. Guide notes and rhythmic syllable cues upgrade automatically from the direct HT-Demucs vocal stem (filtering out bass guitar on full mixes while preserving low baritone vocals once isolated, gating separation bleed, absorbing brief vocal scoops, and snapping off-scale blips to the inferred key while keeping deliberate chromatic notes). Choose **Set up Gemini** before importing for automatic lyric transcription and vocal mapping. On a narrow window, use the sliders icon.
 
 Without Gemini, local files use the dominant pitch as a guide. Solo vocals work best. YouTube playback requires a working connection and an embeddable video. Without a mapped melody, YouTube practice supports manual lyrics and vocal coverage. If video playback fails after mapping, **Hear piano** plays the estimated melody.
 
@@ -44,10 +44,11 @@ Check estimated notes, tempo and lyrics against the performance. A dense mix may
 
 Select **Karaoke** from the studio header to sing the full song with centered lyrics, syllable-paced word highlights, 1-beat Jianpu-style under-beams and a `2× beat` preview badge for rapid multi-syllable phrases (e.g., two or more characters per beat), a beat-ticked phrase rail, a live dusk-ember beating rhythm histogram (expanding automatically during intros and instrumental solos with a four-beat re-entry cue), upcoming lines, optional four-beat **Count-in**, and full-screen view. Karaoke keeps the microphone off and never saves practice takes.
 
-- **Piano melody** plays the mapped melody in your current practice key without the original singer.
-- **Original track** plays your uploaded 44.1 kHz stereo recording right away in your practice key.
-- **Backing track** & **Vocal volume (`0%–100%`)** (for uploaded recordings) run the bundled HT-Demucs model offline on this PC automatically after upload (showing **Preparing backing** progress while running, with **Remove vocals** available if replaced or stopped) to separate the backing band while preserving access to the original audio. Drag **Vocal volume** in real time from `0%` (pure karaoke backing) through `25%–50%` (soft guide singer) up to `100%` (full original song). Separation also refines locally estimated vocal guide notes from the isolated lead vocal.
-- **Add instrumental** imports a matching instrumental file (checked against your lesson duration), transposes it to your practice key, and optionally blends in the **Add piano** guide.
+- **Original track** plays your uploaded 44.1 kHz stereo recording right away in your practice key while background separation finishes.
+- **Backing track** & **Vocal volume (`0%–100%`)** (for uploaded recordings) run the bundled HT-Demucs model offline on this PC automatically after upload (showing **Preparing backing** progress while running, with **Remove vocals** available if replaced or stopped) to separate the backing band and extract the direct vocal stem while preserving gain-matched, non-clipping access to the original audio. Drag **Vocal volume** smoothly in real time from `0%` (pure karaoke backing) through `25%–50%` (soft guide singer) up to `100%` (full original song).
+- **Piano melody** & **Add piano** synthesize the key-cleaned lead vocal melody at native 44.1 kHz (either standalone or mixed without clipping into your backing or instrumental track).
+- **Add instrumental** imports a matching instrumental file (checked against your lesson duration) and transposes it to your practice key.
+- Built-in studies (**Evening Light** and **Vocal Warm-up**) play their written **Piano melody** accompaniment in your practice key.
 - Speed and key settings match your studio session, and generated or imported backing tracks stay saved locally for each song.
 
 ## Data and Gemini

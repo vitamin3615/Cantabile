@@ -5,6 +5,7 @@ import type { BackingTrack, Song } from './types'
 import { clock, media } from './lesson'
 import { keyLabel } from './PracticeKey'
 import { message } from './Dialogs'
+import { expectedPhraseSpan } from './Karaoke'
 import { PerformanceLyrics } from './PerformanceLyrics'
 import { PerformanceRhythm } from './PerformanceRhythm'
 import { cancelBacking, ensureBacking, getSeparationSnapshot, performanceAudio, readInstrumental, subscribeSeparation } from './performanceAudio'
@@ -16,9 +17,9 @@ interface StemMixer {
   bL: GainNode; bR: GainNode; oL: GainNode; oR: GainNode
 }
 
-/** Run a full-song performance with piano melody, original audio, custom instrumentals, and real-time vocal volume mixing. */
+/** Run a full-song performance with original audio, separated backing with vocal volume mixing, custom instrumentals, or piano melody. */
 export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
-  song:Song;shift:number;raw?:Float32Array;speed:number;close:()=>void;find:()=>void;onVocalGuide?:(vocalPcm:Float32Array)=>Promise<void>|void
+  song:Song;shift:number;raw?:Float32Array;speed:number;close:()=>void;find:()=>void;onVocalGuide?:(vocalPcm:Float32Array,coveredSec?:number)=>Promise<void>|void
 }) {
   const [audio]=useState(()=>new Audio())
   const modal=useRef<HTMLDialogElement>(null)
@@ -32,31 +33,39 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
   const [playing,setPlaying]=useState(false)
   const [leadIn,setLeadIn]=useState(true)
   const [volume,setVolume]=useState(.8)
-  const [vocalVolume,setVocalVolume]=useState(0)
+  const [vocalVolume,setVocalVolume]=useState(()=>song.kind==='file'?1:0)
   const [stemMix,setStemMix]=useState(false)
   const [rate,setRate]=useState(speed)
   const [loading,setLoading]=useState(true)
   const [backing,setBacking]=useState<BackingTrack>()
-  const [source,setSource]=useState<KaraokeSource>('piano')
+  const [source,setSource]=useState<KaraokeSource>(()=>song.kind==='demo'?'piano':song.kind==='file'?'original':'instrumental')
   const [guide,setGuide]=useState(false)
   const [status,setStatus]=useState('')
   const [error,setError]=useState('')
   const [ready,setReady]=useState(false)
   const [analyser,setAnalyser]=useState<AnalyserNode>()
+  const [renderSong,setRenderSong]=useState(song)
   const sep=useSyncExternalStore(subscribeSeparation,getSeparationSnapshot)
   const bgProgress=sep.activeId===song.id ? sep.progress : sep.queuedIds.includes(song.id) ? 0 : undefined
   const playingRef=useRef(playing); playingRef.current=playing
   const sourceRef=useRef(source); sourceRef.current=source
   const pickedSource=useRef(false)
   const songRef=useRef(song); songRef.current=song
+  const renderSongRef=useRef(renderSong); renderSongRef.current=renderSong
   const rawRef=useRef(raw); rawRef.current=raw
   const onVocalGuideRef=useRef(onVocalGuide); onVocalGuideRef.current=onVocalGuide
+  useEffect(()=>{if (!playing || song.id!==renderSong.id) setRenderSong(song)},[song,playing,renderSong.id])
   const mapped=song.phrases.some(p=>p.notes.length)
   const sung=song.phrases.some(p=>p.text.trim())
   const canSeparate=song.kind==='file' && !!raw
   const duration=song.duration
   const displayed=Math.max(0,time)
-  const active=song.phrases.findLastIndex(p=>p.start<=time+.015)
+  const rawActive=song.phrases.findLastIndex(p=>p.start<=time+.015)
+  const activePhrase=rawActive>=0 ? song.phrases[rawActive] : undefined
+  const activeSingEnd=activePhrase ? (activePhrase.singEnd ?? activePhrase.words?.at(-1)?.end ?? activePhrase.cues?.at(-1)?.end ??
+    (activePhrase.end-activePhrase.start>=10 && activePhrase.text.trim() ? activePhrase.start+expectedPhraseSpan(activePhrase.text,song.bpm).expected : undefined)) : undefined
+  const inSoloJump=Boolean(activePhrase && song.phrases[rawActive+1] && activeSingEnd!==undefined && activePhrase.end-activeSingEnd>=6 && time>=activeSingEnd+.45)
+  const active=inSoloJump ? rawActive+1 : rawActive
   const hasPlayable=source==='piano' ? mapped : source==='original' ? canSeparate : !!backing
   const shownVocal=source==='separated' ? vocalVolume : source==='original' ? 1 : 0
 
@@ -128,7 +137,6 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
   }
   useEffect(()=>{
     modal.current?.showModal()
-    let live=true
     const ctx=new AudioContext()
     const src=ctx.createMediaElementSource(audio)
     src.channelCount=4
@@ -153,7 +161,21 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
     const resize=()=>setFull(!!document.fullscreenElement)
     document.addEventListener('fullscreenchange',resize)
     audio.preservesPitch=true
+    return ()=>{
+      task.current?.abort();pause()
+      mixer.current=undefined
+      setAnalyser(undefined)
+      void ctx.close()
+      document.removeEventListener('fullscreenchange',resize)
+      if (document.fullscreenElement) void document.exitFullscreen()
+    }
+  },[audio])
+  useEffect(()=>{
     audio.onended=()=>{setPlaying(false);setTime(duration)}
+    return ()=>{audio.onended=null}
+  },[audio,duration])
+  useEffect(()=>{
+    let live=true
     void media<BackingTrack>(song.id+':backing').then(stored=>{
       if (!live) return
       if (stored) {setBacking(stored);setSource(stored.kind);setVocalVolume(0)}
@@ -161,37 +183,36 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
         void ensureBacking(song.id,rawRef.current,{prioritize:true,onVocalPcm:onVocalGuideRef.current}).then(result=>{
           if (!live || !result) return
           setBacking(prev=>prev ?? result)
-          if (!playingRef.current && !pickedSource.current && sourceRef.current==='piano') {
+          if (!playingRef.current && !pickedSource.current && sourceRef.current==='original') {
             setSource(result.kind);setVocalVolume(0)
           }
         })
       }
     }).catch(()=>setError('Could not open the saved backing.')).finally(()=>{if (live) setLoading(false)})
-    return ()=>{
-      live=false;task.current?.abort();pause()
-      audio.onended=null
-      mixer.current=undefined
-      setAnalyser(undefined)
-      void ctx.close()
-      document.removeEventListener('fullscreenchange',resize)
-      if (document.fullscreenElement) void document.exitFullscreen()
-    }
-  },[audio,duration,song.id])
+    return ()=>{live=false}
+  },[song.id])
   useEffect(()=>{
     const m=mixer.current
     if (!m) return
     const b=stemMix ? 1-vocalVolume : 1
     const o=stemMix ? vocalVolume : 0
-    m.bL.gain.value=b; m.bR.gain.value=b
-    m.oL.gain.value=o; m.oR.gain.value=o
+    if (m.ctx.state==='running') {
+      const now=m.ctx.currentTime
+      m.bL.gain.setTargetAtTime(b,now,.012); m.bR.gain.setTargetAtTime(b,now,.012)
+      m.oL.gain.setTargetAtTime(o,now,.012); m.oR.gain.setTargetAtTime(o,now,.012)
+    } else {
+      m.bL.gain.value=b; m.bR.gain.value=b
+      m.oL.gain.value=o; m.oR.gain.value=o
+    }
   },[stemMix,vocalVolume])
-  const audioSong=source==='piano' || guide ? song : song.id
+  const activeBacking=source==='original' || source==='piano' ? undefined : backing
+  const audioSong=source==='piano' || guide ? renderSong : song.id
   useEffect(()=>{
     pause();setReady(false);setStemMix(false)
     if (loading || !hasPlayable) return
     const controller=new AbortController()
     let url=''
-    void performanceAudio(songRef.current,shift,source,backing,raw,guide,controller.signal).then(({blob,stemMix:isFour})=>{
+    void performanceAudio(renderSongRef.current,shift,source,activeBacking,raw,guide,controller.signal).then(({blob,stemMix:isFour})=>{
       if (controller.signal.aborted) return
       setStemMix(isFour)
       url=URL.createObjectURL(blob)
@@ -209,7 +230,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
       audio.removeAttribute('src');audio.load()
       if (url) URL.revokeObjectURL(url)
     }
-  },[audio,audioSong,shift,source,backing,raw,guide,loading,hasPlayable])
+  },[audio,audioSong,shift,source,activeBacking,raw,guide,loading,hasPlayable])
   useEffect(()=>{
     if (!playing) return
     let frame=0
@@ -235,7 +256,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
         controller.signal.throwIfAborted()
         try { await media(song.id+':backing',result) }
         catch {setError('Could not save this backing. It is available until you close Karaoke.')}
-        if (!controller.signal.aborted) {setBacking(result);setSource('instrumental');setGuide(false)}
+        if (!controller.signal.aborted) {setBacking(result);setSource('instrumental')}
       } else {
         const result=await ensureBacking(song.id,raw!,{
           force:true,
@@ -245,7 +266,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
         controller.signal.throwIfAborted()
         if (result) {
           if (targetVocal>0) lastVocal.current=targetVocal
-          setBacking(result);setSource('separated');setVocalVolume(targetVocal);setGuide(false)
+          setBacking(result);setSource('separated');setVocalVolume(targetVocal)
         }
       }
     } catch(e) {
@@ -314,10 +335,10 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
             {canSeparate && backing?.kind!=='separated' && <button aria-pressed={source==='original'} onClick={()=>{pickedSource.current=true;setSource('original');setVocalVolume(1);setError('')}}><Headphones/>Original track</button>}
             {backing && <button aria-pressed={source===backing.kind} onClick={()=>{pickedSource.current=true;setSource(backing.kind);setError('')}}><Headphones/>
               {backing.kind==='separated'?'Backing track':'My instrumental'}</button>}
+            {source!=='piano' && mapped && hasPlayable && <button aria-pressed={guide} onClick={()=>setGuide(!guide)}><Piano/>Add piano</button>}
             {canSeparate && backing?.kind!=='separated' && (bgProgress!==undefined
               ? <span className="performance-prep" role="status"><LoaderCircle className="spin"/>Preparing backing · {Math.round(bgProgress*100)}%</span>
               : <button disabled={!idle} onClick={()=>void prepare(undefined,0)}><AudioLines/>Remove vocals</button>)}
-            {source!=='piano' && mapped && <button aria-pressed={guide} onClick={()=>setGuide(!guide)}>{guide?<Check/>:<Piano/>}Add piano</button>}
             {song.kind!=='demo' && <button disabled={!idle} onClick={()=>file.current?.click()}><Upload/>{backing?.kind==='instrumental'?'Change instrumental':'Add instrumental'}</button>}
             <input type="file" hidden ref={file} aria-label="Instrumental file" accept=".mp3,.mp4,.m4a,.wav" onChange={e=>{
               const upload=e.target.files?.[0];e.target.value=''
@@ -327,20 +348,15 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
         </div>
         <div className="performance-note">
           {error?<span role="alert">{error}</span>:status?'Local processing. You can stop at any time.':
-            !hasPlayable?<span>Add a matching instrumental{canSeparate?' or remove the vocals.':' or map a melody with Gemini.'}
-              {!canSeparate && <button onClick={find}>Find lyrics & melody</button>}</span> :
+            !hasPlayable?<span>Add a matching instrumental{canSeparate?' or remove the vocals.':' to sing Karaoke in your practice key.'}</span> :
             !ready?'Preparing music…':
-            source==='separated' ? (vocalVolume===0 ? 'Vocals muted locally. Raise Vocal volume anytime to blend in the singer.' :
+            source==='separated' ? ((vocalVolume===0 ? 'Vocals muted locally. Raise Vocal volume anytime to blend in the singer.' :
               vocalVolume>=.99 ? 'Playing full original vocals with the backing band.' :
-              'Guide vocals at '+Math.round(vocalVolume*100)+'% with full backing band.') :
-            source==='original' ? (bgProgress!==undefined
+              'Guide vocals at '+Math.round(vocalVolume*100)+'% with full backing band.')+(guide?' Piano melody added.':'')) :
+            source==='original' ? ((bgProgress!==undefined
               ? 'Playing the original recording in your practice key. Preparing your backing track in the background.'
-              : 'Playing the original recording in your practice key. Lower Vocal volume or click Remove vocals to dial back the singer.') :
-            source==='instrumental' ? 'Your instrumental plays in the practice key.' :
-            canSeparate ? (bgProgress!==undefined
-              ? 'Piano plays the melody while your backing track is prepared in the background.'
-              : 'Piano plays the melody. Choose Original track or Remove vocals to adjust the singer.') :
-            song.kind==='youtube' ? 'Piano plays the mapped melody without the video.' :
+              : 'Playing the original recording in your practice key. Lower Vocal volume or click Remove vocals to dial back the singer.')+(guide?' Piano melody added.':'')) :
+            source==='instrumental' ? ('Your instrumental plays in the practice key.'+(guide?' Piano melody added.':'')) :
             'Follow the piano and sing freely. Your microphone is off.'}
         </div>
         <div className="row performance-seek"><span>{clock(displayed)}</span>

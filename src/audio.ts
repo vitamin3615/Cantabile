@@ -1,15 +1,16 @@
 import { detectMidi } from './analysis'
 import { sampleRate, wav, waveBytes } from './lesson'
 import { musicRate } from './backing'
+import { acquireRecording } from './performanceAudio'
 import type { Note, Point, Lesson, Stereo } from './types'
 
 /** Offload long audio work to a disposable worker so the transport stays responsive. */
-export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: string): Promise<T> {
+export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: string, isolated = false): Promise<T> {
   const worker = new Worker(new URL('./pitch.worker.ts', import.meta.url), {type:'module'})
   return new Promise<T>((resolve, reject) => {
     worker.onmessage = ({data}) => data.error ? reject(new Error(data.error)) : resolve(data.output)
     worker.onerror = event => reject(new Error(event.message))
-    worker.postMessage({task: title === undefined ? 'take' : 'song', pcm, title})
+    worker.postMessage({task: title === undefined ? 'take' : 'song', pcm, title, isolated})
   }).finally(() => worker.terminate())
 }
 
@@ -84,6 +85,7 @@ interface Recording {
 /** Capture one complete take, synchronized to the requested lead-in (four beats by default) and optional guide. */
 export function record(options: Recording) {
   const {start,end,bpm,rate,click,guide,onTime,onPitch,onEnd,onError} = options
+  const releaseMic = acquireRecording()
   const ctx = new AudioContext({sampleRate, latencyHint: 'interactive'})
   let stream: MediaStream | undefined, capture: AudioWorkletNode | undefined
   let done = false, frame = 0
@@ -91,6 +93,7 @@ export function record(options: Recording) {
   function stop() {
     if (done) return
     done = true
+    releaseMic()
     cancelAnimationFrame(frame)
     stream?.getTracks().forEach(t => t.stop())
     capture?.disconnect()

@@ -26,7 +26,7 @@ export function separate(id:string, block:Float32Array) {
       if (current?.child!==child || !current.request) return
       const pending=current.request
       current.request=undefined
-      if (mix?.length===blockSize*2) pending.finish(mix)
+      if (mix?.length===blockSize*2 || mix?.length===blockSize*4) pending.finish(mix)
       else pending.fail(new Error(error||'The instrumental could not be created.'))
     })
     child.once('exit',()=>{

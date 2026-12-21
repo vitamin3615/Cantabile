@@ -66,10 +66,15 @@ describe('backing audio helpers', () => {
     )
   })
 
-  it('mixes the optional piano melody into both stereo channels', () => {
-    const [l, r] = addMelody([new Float32Array([0.5, -0.5]), new Float32Array([0.2, 0.4])], new Float32Array([0.5, -1.0]))
-    assert.ok(Math.abs(l[0]! - (0.5 * 0.74 + 0.5 * 0.36)) < 1e-6)
-    assert.ok(Math.abs(r[1]! - (0.4 * 0.74 - 1.0 * 0.36)) < 1e-6)
+  it('mixes a guide piano track cleanly into stereo accompaniment without mutating inputs', () => {
+    const left = new Float32Array([0.5, -0.5, 0.2])
+    const right = new Float32Array([0.4, 0.2, -0.3])
+    const melody = new Float32Array([0.5, 0.25])
+    const [mixL, mixR] = addMelody([left, right], melody)
+    assert.ok(Math.abs(mixL[0]! - (0.5 * 0.74 + 0.5 * 0.36)) < 1e-6)
+    assert.ok(Math.abs(mixR[1]! - (0.2 * 0.74 + 0.25 * 0.36)) < 1e-6)
+    assert.ok(Math.abs(mixL[2]! - 0.2 * 0.74) < 1e-6)
+    assert.equal(left[0], 0.5)
   })
 })
 
@@ -202,6 +207,37 @@ describe('karaoke lyric timing', () => {
     const flat = Float32Array.from({ length: sr * 8 }, (_, i) => 0.24 * Math.sin(2 * Math.PI * 440 * i / sr))
     const flatSong = withVocalCues({ ...baseSong, duration: 8, phrases: [{ start: 0, end: 8, text: 'Hold steady', notes: [] }] }, flat, false, sr)
     assert.equal(flatSong.phrases[0]!.cues, undefined)
+  })
+
+  it('tracks uneven rhythmic syllable speeds (fast pickups followed by a long held phrase-final vowel)', () => {
+    const sr = 16000
+    const pcm = new Float32Array(sr * 5)
+    // Five quick syllables (~0.22s each with 30ms consonant dips) + one sustained 1.65s held final vowel.
+    const bursts: Array<[number, number]> = [
+      [0.20, 0.40], [0.43, 0.63], [0.66, 0.86], [0.89, 1.09], [1.12, 1.32], [1.35, 3.00],
+    ]
+    for (const [a, b] of bursts) {
+      for (let i = Math.round(a * sr); i < Math.round(b * sr); i++) {
+        const t = i / sr
+        pcm[i] = 0.28 * (Math.sin(2 * Math.PI * 520 * t) + 0.45 * Math.sin(2 * Math.PI * 1040 * t))
+      }
+    }
+    const song: Song = {
+      id: 'dp-rhythm',
+      kind: 'file',
+      title: 'Rhythm Test',
+      artist: 'Singer',
+      bpm: 136,
+      duration: 5,
+      phrases: [{ start: 0.15, end: 3.15, text: '看我在妳心中', notes: [] }],
+    }
+    const cues = withVocalCues(song, pcm, true, sr).phrases[0]!.cues
+    assert.ok(cues && cues.length === 6, `expected 6 syllable cues, got ${cues?.length}`)
+    const durs = cues!.map(c => c.end - c.start)
+    for (let i = 0; i < 5; i++) {
+      assert.ok(durs[i]! <= 0.34, `expected rapid syllable ${i} <= 0.34s, got ${durs[i]!.toFixed(2)}s`)
+    }
+    assert.ok(durs[5]! >= 1.15, `expected held final vowel >= 1.15s, got ${durs[5]!.toFixed(2)}s`)
   })
 
   it('groups rapid 2-character-per-beat phrases into 1-beat Jianpu brackets and ignores steady 1-beat phrases', () => {

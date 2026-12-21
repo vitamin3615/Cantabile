@@ -1,6 +1,6 @@
 import type { LyricHit, LyricInfo, LyricLine, LyricWord, Phrase, Song } from './types'
 import type { Entry } from './lesson'
-import { expectedPhraseSpan, tokenizeLyric } from './Karaoke'
+import { expectedPhraseSpan, syllableCount, tokenizeLyric } from './Karaoke'
 
 const stamp = /^\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]\s*/
 const badTime = 'Line times must increase and stay within the song.'
@@ -231,7 +231,13 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
     if (f>0 && v>env[f-1]!) onset[f]=v-env[f-1]!
   }
   meanEnv/=frames
-  for (let f=0;f<frames;f++) env[f]-=meanEnv
+  let absEnv=0
+  for (let f=0;f<frames;f++) {
+    env[f]-=meanEnv
+    absEnv+=Math.abs(env[f]!)
+  }
+  // Reject silent or flat-envelope recordings so Sync to audio returns 0 instead of an arbitrary boundary lag.
+  if (absEnv/frames<.012) return {lag:0,bestPerLine:0,zeroPerLine:0,count:active.length}
   const prefix=new Float64Array(frames+1)
   for (let f=0;f<frames;f++) prefix[f+1]=prefix[f]!+env[f]!
 
@@ -302,11 +308,18 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
     rawRms[f]=Math.sqrt(sq/hop)
   }
   const env=new Float32Array(frames)
-  const onset=new Float32Array(frames)
+  const salience=new Float32Array(frames)
   for (let f=0;f<frames;f++) {
     const sm=(f>0?.25*rawRms[f-1]!:.25*rawRms[f]!)+.5*rawRms[f]!+(f+1<frames?.25*rawRms[f+1]!:.25*rawRms[f]!)
     env[f]=Math.log1p(22*sm)
-    if (f>0 && env[f]!>env[f-1]!) onset[f]=env[f]!-env[f-1]!
+  }
+  for (let f=1;f<frames-1;f++) {
+    const pre=Math.min(env[f-1]!,env[Math.max(0,f-2)]!)
+    const hi=Math.max(env[f]!,env[Math.min(frames-1,f+1)]!)
+    const post=(env[Math.min(frames-1,f+1)]!+env[Math.min(frames-1,f+2)]!+env[Math.min(frames-1,f+3)]!)/3
+    // Attenuate brief snare/percussion spikes on full mixes while preserving sustained vowel attacks.
+    const sustain=isIsolatedVocal ? 1 : (post>=pre+.45*(hi-pre) ? 1 : .25)
+    salience[f]=Math.max(0,hi-pre)*sustain
   }
 
   /** Compute average envelope energy over `[t0, t1]` seconds. */
@@ -317,6 +330,8 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
     for (let i=a;i<b;i++) s+=env[i]!
     return s/(b-a)
   }
+  const tempo=song.bpm && Number.isFinite(song.bpm) && song.bpm>0 ? Math.min(200,Math.max(50,song.bpm)) : 108
+  const beatSec=60/tempo
 
   const phrases=song.phrases.map(p=>{
     if (!p.text.trim()) return p
@@ -344,6 +359,20 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
       if (env[f]!>=startThresh && env[f+1]!>=startThresh && env[f+2]!>=startThresh) {
         singStart=Math.max(p.start,(f-1)*frameSec)
         break
+      }
+    }
+    // Guard against a previous line's held vowel spilling across p.start before a breath valley and real re-attack.
+    if (env[f0]!>=startThresh && winEnd-p.start>=2.0 && maxLeadFrames-f0>=8) {
+      for (let v=f0+4;v<=maxLeadFrames-2;v++) {
+        if (env[v]!>=floor+.48*(peak-floor)) continue
+        for (let r=v+1;r<=Math.min(maxLeadFrames,v+6);r++) {
+          if (env[r]!>=startThresh && env[r+1]!>=startThresh && salience[r]!>=.035) {
+            const cand=Math.max(p.start,(r-1)*frameSec)
+            if (winEnd-cand>=Math.max(.8,units*.22)) singStart=cand
+            v=maxLeadFrames
+            break
+          }
+        }
       }
     }
 
@@ -385,10 +414,10 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
         }
       }
     }
-    singEnd=Math.max(singStart+.25,Math.min(winEnd,singEnd))
+    singEnd=Math.min(winEnd,Math.max(singStart+Math.min(.25,(winEnd-singStart)*.8),singEnd))
 
     const rawTokens=tokenizeLyric(p.text).tokens
-    type Unit={text:string;weight:number}
+    type Unit={text:string;weight:number;syl:number}
     const clauses:Unit[][]=[]
     let curClause:Unit[]=[]
     for (let i=0;i<rawTokens.length;i++) {
@@ -400,7 +429,7 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
           curClause=[]
         }
       } else {
-        curClause.push({text:tok.text,weight:Math.max(.001,tok.end-tok.start)})
+        curClause.push({text:tok.text,weight:Math.max(.001,tok.end-tok.start),syl:Math.max(1,syllableCount(tok.text))})
       }
     }
     if (curClause.length) clauses.push(curClause)
@@ -449,48 +478,126 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
 
     const cues:LyricWord[]=[]
     for (let c=0;c<clauses.length;c++) {
-      const units=clauses[c]!
+      const clauseUnits=clauses[c]!
       const {start:cStart,end:cEnd}=bounds[c]!
       const cSpan=Math.max(.08,cEnd-cStart)
-      const n=units.length
+      const n=clauseUnits.length
       if (n===1) {
-        cues.push({text:units[0]!.text,start:cStart,end:cEnd})
+        cues.push({text:clauseUnits[0]!.text,start:cStart,end:cEnd})
         continue
       }
-      const wSum=units.reduce((s,u)=>s+u.weight,0)
-      const seedEnd:number[]=[]
-      let acc=0
-      for (const u of units) { acc+=u.weight; seedEnd.push(cStart+(acc/wSum)*cSpan) }
-      const envWeights=units.map((u,idx)=>{
-        const a=idx===0?cStart:seedEnd[idx-1]!
-        const b=seedEnd[idx]!
-        return Math.max(.05,meanEnv(a,b)-floor*.8)
-      })
-      const eSum=envWeights.reduce((a,b)=>a+b,0)
-      const blended=units.map((u,idx)=>.55*(u.weight/wSum)+.45*(envWeights[idx]!/eSum))
-      const bSum=blended.reduce((a,b)=>a+b,0)
-      const cuts=[cStart]
-      let bAcc=0
-      for (let i=0;i<n-1;i++) {
-        bAcc+=blended[i]!/bSum
-        cuts.push(cStart+bAcc*cSpan)
-      }
-      cuts.push(cEnd)
-      const minTok=Math.min(.07,cSpan/(n*2))
-      for (let i=1;i<n;i++) {
-        const nom=cuts[i]!
-        const lo=Math.max(cuts[i-1]!+minTok,nom-.08)
-        const hi=Math.min(cuts[i+1]!-minTok,nom+.08)
-        if (hi<=lo) continue
-        const a=Math.max(0,Math.floor(lo/frameSec))
-        const b=Math.min(frames-1,Math.ceil(hi/frameSec))
-        let bestOn=0, bestAt=nom
-        for (let f=a;f<=b;f++) {
-          if (onset[f]!>bestOn) { bestOn=onset[f]!; bestAt=f*frameSec }
+      const cf0=Math.max(0,Math.min(frames-2,Math.round(cStart/frameSec)))
+      const cf1=Math.max(cf0+2,Math.min(frames,Math.round(cEnd/frameSec)))
+      const M=cf1-cf0
+      const minF=Math.max(2,Math.min(6,Math.floor(M/(n*2.4))))
+      if (M<n*2 || M<n*minF) {
+        const wSum=clauseUnits.reduce((s,u)=>s+u.weight,0)
+        let acc=0
+        for (let i=0;i<n;i++) {
+          const a=cStart+(acc/wSum)*cSpan
+          acc+=clauseUnits[i]!.weight
+          const b=i===n-1 ? cEnd : cStart+(acc/wSum)*cSpan
+          cues.push({text:clauseUnits[i]!.text,start:a,end:b})
         }
-        if (bestOn>.015) cuts[i]=Math.max(lo,Math.min(hi,bestAt))
+        continue
       }
-      for (let i=0;i<n;i++) cues.push({text:units[i]!.text,start:cuts[i]!,end:cuts[i+1]!})
+
+      const locSal=new Float64Array(M)
+      let maxSal=.025
+      for (let i=0;i<M;i++) {
+        const v=salience[cf0+i]!
+        locSal[i]=v
+        if (v>maxSal) maxSal=v
+      }
+      for (let i=0;i<M;i++) locSal[i]! /= maxSal
+      for (let ni=0;ni<p.notes.length;ni++) {
+        const note=p.notes[ni]!
+        if (note.midi<36 || note.start<cStart || note.start>=cEnd) continue
+        const prevNote=p.notes[ni-1]
+        const bonus=!prevNote || Math.abs(note.midi-prevNote.midi)>=.7 ? .55 : .22
+        const idx=Math.round((note.start-cStart)/frameSec)
+        for (let d=-1;d<=1;d++) {
+          const k=idx+d
+          if (k>=0 && k<M) locSal[k]=Math.min(1.3,locSal[k]!+bonus*(d===0?1:.5))
+        }
+      }
+
+      const envPref=new Float64Array(M+1)
+      const locEnv=new Float64Array(M)
+      for (let i=0;i<M;i++) {
+        const e=env[Math.min(frames-1,cf0+i)]!
+        locEnv[i]=e
+        envPref[i+1]=envPref[i]!+e
+      }
+      const silentCut=floor+.16*(peak-floor)
+      const voicedCut=floor+.35*(peak-floor)
+      const tailVoicedCut=floor+.30*(peak-floor)
+
+      const sylSum=clauseUnits.reduce((s,u)=>s+u.syl,0)
+      const pulse=Math.min(cSpan/Math.max(1,sylSum),beatSec*.92)
+      const dp=Array.from({length:n+1},()=>new Float64Array(M+1).fill(-1e9))
+      const back=Array.from({length:n+1},()=>new Int32Array(M+1))
+      dp[0]![0]=0
+      for (let k=0;k<n;k++) {
+        const isLast=k===n-1
+        const target=Math.max(minF*frameSec,pulse*clauseUnits[k]!.syl)
+        const maxStep=Math.max(minF+2,Math.round(Math.min(cSpan,Math.max(2.6,target*6.0))/frameSec))
+        const iMax=M-(n-k)*minF
+        const prevRow=dp[k]!
+        const nextRow=dp[k+1]!
+        const nextBack=back[k+1]!
+        for (let i=k*minF;i<=iMax;i++) {
+          const baseScore=prevRow[i]!
+          if (baseScore<-1e8) continue
+          const silentOnset=k>0 && locEnv[i]!<silentCut ? .85 : 0
+          const onBonus=k===0 ? 0 : 1.05*locSal[i]!-silentOnset
+          const jMin=isLast ? M : i+minF
+          const jMax=isLast ? M : Math.min(M-(n-1-k)*minF,i+maxStep)
+          let interiorMaxSal=0
+          for (let j=jMin;j<=jMax;j++) {
+            if (!isLast && j-2>=i+4) {
+              const sVal=locSal[j-2]!
+              if (sVal>interiorMaxSal) interiorMaxSal=sVal
+            }
+            const dur=(j-i)*frameSec
+            let pen=0
+            if (!isLast) {
+              const d1=Math.log(dur/target)**2
+              const dHalf=Math.log(dur/(target*.52))**2+.16
+              pen=.95*Math.min(d1,dHalf)
+              if (dur>target*1.25 && j-i>3) {
+                const meanIn=(envPref[j]!-envPref[i+1]!)/(j-i-1)
+                // Allow sustained non-final vowels when voicing stays active with no internal syllable attack.
+                if (meanIn>=voicedCut && interiorMaxSal<.32) pen*=.10
+              }
+            } else {
+              if (dur<target*.4) pen=(target*.4-dur)*4
+              else if (dur>target*1.45) {
+                const tMid=Math.min(j-1,i+Math.floor((j-i)*.55))
+                const tailEnv=(envPref[j]!-envPref[tMid]!)/Math.max(1,j-tMid)
+                if (tailEnv<tailVoicedCut) pen=(dur-target*1.45)*.9
+              }
+            }
+            const score=baseScore+onBonus-pen
+            if (score>nextRow[j]!) {
+              nextRow[j]=score
+              nextBack[j]=i
+            }
+          }
+        }
+      }
+
+      const cuts=new Int32Array(n+1)
+      cuts[n]=M
+      for (let k=n;k>=1;k--) cuts[k-1]=back[k]![cuts[k]!]!
+      const times=new Float64Array(n+1)
+      times[0]=cStart
+      times[n]=cEnd
+      for (let i=1;i<n;i++) {
+        const rawT=(cf0+cuts[i]!)*frameSec
+        times[i]=Math.min(cEnd-(n-i)*.002,Math.max(times[i-1]!+.002,rawT))
+      }
+      for (let i=0;i<n;i++) cues.push({text:clauseUnits[i]!.text,start:times[i]!,end:times[i+1]!})
     }
     return {...p,cues,singEnd}
   })

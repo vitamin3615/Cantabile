@@ -71,18 +71,36 @@ export function voiceWarmup(song:Song, profile:VoiceProfile):Song|undefined {
   }))}
 }
 
-/** Play a prepared melody, moving the built-in study's accompaniment by the same semitone shift as its notes. */
-export function playStudy(song: Song = demo, shift = 0) {
-  const out = new Float32Array(Math.ceil(song.duration*sampleRate))
+/** Play a prepared melody at the requested sample rate, moving the built-in study's accompaniment by the same semitone shift. */
+export function playStudy(song: Song = demo, shift = 0, rate = sampleRate) {
+  const out = new Float32Array(Math.ceil(song.duration * rate))
+  const nyq = rate * 0.45
   /** Add a piano tone at a time in seconds, with MIDI pitch, length in seconds and peak gain. */
   function piano(start: number, midi: number, length: number, gain: number) {
-    const omega = 440 * 2**((midi-69)/12) * 2*Math.PI / sampleRate
+    if (length <= 0) return
+    const f0 = 440 * 2**((midi - 69) / 12)
+    const omega = f0 * 2 * Math.PI / rate
     const bright = Math.min(1, Math.max(0.35, (midi - 36) / 28))
-    for(let i=0; i<length*sampleRate; i++) {
-      const p = i*omega, t = i/sampleRate
-      const env = gain*Math.min(1,t*60,(length-t)*9)*Math.exp(-1.35*t)
-      const wave = Math.sin(p) + .36*bright*Math.sin(p*2.002) + .13*bright*Math.cos(p*3.006) + .08*bright*Math.sin(p*4.011)
-      out[Math.round(start*sampleRate)+i] += env*wave
+    const touch = length < 0.22 ? gain * (0.76 + 0.24 * (length / 0.22)) : gain
+    const decayRate = 1.15 * Math.pow(2, (midi - 60) / 26)
+    const h2 = f0 * 2 < nyq ? 0.30 * bright : 0
+    const h3 = f0 * 3 < nyq ? 0.12 * bright : 0
+    const h4 = f0 * 4 < nyq ? 0.05 * bright : 0
+    const h5 = f0 * 5 < nyq ? 0.025 * bright : 0
+    const h6 = f0 * 6 < nyq ? 0.012 * bright : 0
+    const base = Math.round(start * rate)
+    const count = Math.min(Math.ceil(length * rate), out.length - base)
+    for (let i = Math.max(0, -base); i < count; i++) {
+      const p = i * omega, t = i / rate
+      const env = touch * Math.min(1, t * 95, Math.max(0, (length - t) * 14)) *
+        (0.68 * Math.exp(-decayRate * t) + 0.32 * Math.exp(-0.38 * decayRate * t))
+      let wave = Math.sin(p)
+      if (h2) wave += h2 * Math.sin(p * 2.0005)
+      if (h3) wave += h3 * Math.sin(p * 3.0016)
+      if (h4) wave += h4 * Math.sin(p * 4.0038)
+      if (h5) wave += h5 * Math.sin(p * 5.0075)
+      if (h6) wave += h6 * Math.sin(p * 6.013)
+      out[base + i] += env * wave
     }
   }
   const roots = [48,43,45,41,48,43,41,43,45,48,41,43,48,41,43,48]
@@ -96,14 +114,32 @@ export function playStudy(song: Song = demo, shift = 0) {
   })
   for(const p of song.phrases) for(const note of p.notes)
     piano(note.start,note.midi,Math.min(song.duration-note.start,note.end-note.start+.06),.43)
-  for (let i=2450; i<out.length; i++) out[i] += out[i-2450]*.11
+  // Subtle prime-spaced room reflections scaled to sample rate avoid metallic comb ringing while keeping vocal cues warm.
+  const dry = out.slice()
+  const tap1 = Math.round(1129 * rate / sampleRate)
+  const tap2 = Math.round(1787 * rate / sampleRate)
+  const tap3 = Math.round(2683 * rate / sampleRate)
+  let peak = 0
+  for (let i = 0; i < out.length; i++) {
+    let s = dry[i]!
+    if (i >= tap1) s += dry[i - tap1]! * 0.04
+    if (i >= tap2) s += dry[i - tap2]! * 0.028
+    if (i >= tap3) s += dry[i - tap3]! * 0.018
+    out[i] = s
+    const a = Math.abs(s)
+    if (a > peak) peak = a
+  }
+  if (peak > 0.96) {
+    const scale = 0.96 / peak
+    for (let i = 0; i < out.length; i++) out[i] *= scale
+  }
   return out
 }
 
 /** Render a short piano cue from notes timed relative to the start of the preview, in seconds. */
-export function pianoCue(notes: Note[], duration: number) {
+export function pianoCue(notes: Note[], duration: number, rate = sampleRate) {
   return playStudy({id:'cue',kind:'demo',title:'',artist:'',bpm:80,duration,
-    phrases:[{start:0,end:duration,text:'',notes}]})
+    phrases:[{start:0,end:duration,text:'',notes}]}, 0, rate)
 }
 
 /** Pair the target note with the matching slice of a take that began at song time from and speed rate. */
