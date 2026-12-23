@@ -1,4 +1,4 @@
-import type { Advice, CoachRequest, Lesson, LessonRequest, LyricHit } from './types'
+import type { Advice, CoachRequest, Lesson, LessonRequest, LyricHit, ParsedScore, PdfScoreRequest } from './types'
 export interface Settings { enabled: boolean; source: 'saved'|'environment'|'none'; model: string }
 declare global {
   interface Window {
@@ -7,6 +7,7 @@ declare global {
       configure(enabled: boolean, key?: string): Promise<Settings>
       prepare(request: LessonRequest): Promise<Lesson>
       coach(request: CoachRequest): Promise<Advice>
+      readScore(request: PdfScoreRequest): Promise<ParsedScore>
       player(): Promise<string>
       lyrics(title:string, artist:string): Promise<LyricHit[]>
       videoDetails(id:string): Promise<{title:string; artist:string}>

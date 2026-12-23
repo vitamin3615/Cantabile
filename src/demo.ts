@@ -1,5 +1,64 @@
+import { musicRate } from './backing'
 import { sampleRate } from './lesson'
-import type { Note, Song, VoiceProfile } from './types'
+import type { Note, Song, Stereo, VoiceProfile } from './types'
+
+interface PianoSample {
+  nominalMidi: number
+  trueMidi: number
+  pcm: Int16Array
+}
+
+interface PianoBank {
+  rate: number
+  samples: PianoSample[]
+}
+
+/** Parse a compact SALP binary multisample bank produced by scripts/build-piano-bank.mjs. */
+function parseBank(bytes: Uint8Array): PianoBank | undefined {
+  if (bytes.byteLength < 12) return undefined
+  if (bytes[0] !== 0x53 || bytes[1] !== 0x41 || bytes[2] !== 0x4c || bytes[3] !== 0x50) return undefined
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const rate = view.getUint32(4, true)
+  const count = view.getUint32(8, true)
+  const headerBytes = 12 + count * 16
+  if (!rate || !count || bytes.byteLength < headerBytes) return undefined
+  const samples: PianoSample[] = []
+  for (let i = 0; i < count; i++) {
+    const off = 12 + i * 16
+    const nominalMidi = view.getInt32(off, true)
+    const trueMidi = view.getFloat32(off + 4, true)
+    const sampleOff = view.getUint32(off + 8, true)
+    const sampleLen = view.getUint32(off + 12, true)
+    const byteStart = bytes.byteOffset + headerBytes + sampleOff * 2
+    if (headerBytes + (sampleOff + sampleLen) * 2 > bytes.byteLength) return undefined
+    samples.push({ nominalMidi, trueMidi, pcm: new Int16Array(bytes.buffer, byteStart, sampleLen) })
+  }
+  return { rate, samples }
+}
+
+/** Load the bundled CC-BY 3.0 Salamander Grand Piano V3 sample bank once across Node and Electron renderer environments. */
+async function loadBank(): Promise<PianoBank | undefined> {
+  try {
+    if (typeof window === 'undefined') {
+      const fsMod = 'node:' + 'fs'
+      const { readFileSync } = await import(/* @vite-ignore */ fsMod)
+      const raw: Uint8Array = readFileSync(new URL('../public/salamander.bin', import.meta.url))
+      return parseBank(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength))
+    }
+    const res = await fetch(new URL('./salamander.bin', window.location.href))
+    if (!res.ok) return undefined
+    return parseBank(new Uint8Array(await res.arrayBuffer()))
+  } catch {
+    return undefined
+  }
+}
+
+const bank: PianoBank | undefined = await loadBank()
+
+/** Report whether the real Salamander Grand Piano V3 multisample bank is loaded. */
+export function pianoBankLoaded(): boolean {
+  return !!bank && bank.samples.length > 0
+}
 
 const verses = [
   'When the evening settles in', 'And the sky turns lavender',
@@ -71,78 +130,222 @@ export function voiceWarmup(song:Song, profile:VoiceProfile):Song|undefined {
   }))}
 }
 
-/** Play a prepared melody at the requested sample rate, moving the built-in study's accompaniment by the same semitone shift. */
-export function playStudy(song: Song = demo, shift = 0, rate = sampleRate) {
-  const out = new Float32Array(Math.ceil(song.duration * rate))
+/** Select the closest recorded multisample by nominal MIDI pitch. */
+function nearestSample(midi: number): PianoSample {
+  const list = bank!.samples
+  let best = list[0]!
+  let bestDist = Math.abs(best.nominalMidi - midi)
+  for (let i = 1; i < list.length; i++) {
+    const dist = Math.abs(list[i]!.nominalMidi - midi)
+    if (dist < bestDist) { best = list[i]!; bestDist = dist }
+  }
+  return best
+}
+
+/** Render a song's piano accompaniment and melody into left/right channels using real Salamander Grand Piano samples. */
+function renderPianoChannels(song: Song, shift: number, rate: number, stereo: boolean, accompany = true): Stereo {
+  const totalFrames = Math.max(0, Math.ceil(song.duration * rate))
+  const left = new Float32Array(totalFrames)
+  const right = stereo ? new Float32Array(totalFrames) : left
+  if (totalFrames === 0) return [left, right]
+
+  const releaseSec = 0.18
   const nyq = rate * 0.45
-  /** Add a piano tone at a time in seconds, with MIDI pitch, length in seconds and peak gain. */
+
+  /** Mix one piano note at start (seconds), MIDI pitch, sustain length (seconds), and peak velocity gain. */
   function piano(start: number, midi: number, length: number, gain: number) {
-    if (length <= 0) return
-    const f0 = 440 * 2**((midi - 69) / 12)
-    const omega = f0 * 2 * Math.PI / rate
-    const bright = Math.min(1, Math.max(0.35, (midi - 36) / 28))
-    const touch = length < 0.22 ? gain * (0.76 + 0.24 * (length / 0.22)) : gain
-    const decayRate = 1.15 * Math.pow(2, (midi - 60) / 26)
-    const h2 = f0 * 2 < nyq ? 0.30 * bright : 0
-    const h3 = f0 * 3 < nyq ? 0.12 * bright : 0
-    const h4 = f0 * 4 < nyq ? 0.05 * bright : 0
-    const h5 = f0 * 5 < nyq ? 0.025 * bright : 0
-    const h6 = f0 * 6 < nyq ? 0.012 * bright : 0
+    if (length <= 0 || !Number.isFinite(midi)) return
+    const pan = stereo ? Math.max(-0.22, Math.min(0.22, ((midi - 60) / 24) * 0.22)) : 0
+    const gL = stereo ? gain * (1 - pan) : gain
+    const gR = stereo ? gain * (1 + pan) : gain
     const base = Math.round(start * rate)
-    const count = Math.min(Math.ceil(length * rate), out.length - base)
-    for (let i = Math.max(0, -base); i < count; i++) {
-      const p = i * omega, t = i / rate
-      const env = touch * Math.min(1, t * 95, Math.max(0, (length - t) * 14)) *
-        (0.68 * Math.exp(-decayRate * t) + 0.32 * Math.exp(-0.38 * decayRate * t))
+    const holdDur = Math.max(0.04, length)
+    const totalDur = holdDur + releaseSec
+    const maxCount = Math.min(Math.ceil(totalDur * rate), totalFrames - base)
+    if (maxCount <= 0) return
+
+    if (bank) {
+      const sample = nearestSample(midi)
+      const pcm = sample.pcm
+      const pcmLen = pcm.length
+      const step = (bank.rate / rate) * Math.pow(2, (midi - sample.trueMidi) / 12)
+      const inv = 1 / 32768
+      const warm = gain < 0.28
+      const lpAlpha = warm ? Math.exp((-2 * Math.PI * 2400) / rate) : 0
+      let lp = 0
+      const startIdx = Math.max(0, -base)
+      for (let i = startIdx; i < maxCount; i++) {
+        const pos = i * step
+        const idx = pos | 0
+        if (idx >= pcmLen - 1) break
+        const u = pos - idx
+        // 4-point Catmull-Rom / Hermite cubic interpolation preserves piano overtones cleanly under <= +-1.5 st shift.
+        const s0 = pcm[idx > 0 ? idx - 1 : 0]! * inv
+        const s1 = pcm[idx]! * inv
+        const s2 = pcm[idx + 1]! * inv
+        const s3 = pcm[idx + 2 < pcmLen ? idx + 2 : pcmLen - 1]! * inv
+        const c1 = 0.5 * (s2 - s0)
+        const c2 = s0 - 2.5 * s1 + 2 * s2 - 0.5 * s3
+        const c3 = 0.5 * (s3 - s0) + 1.5 * (s1 - s2)
+        let val = s1 + u * (c1 + u * (c2 + u * c3))
+        if (warm) {
+          lp = (1 - lpAlpha) * val + lpAlpha * lp
+          val = lp
+        }
+        const t = i / rate
+        let env = 1
+        if (t > holdDur) {
+          const rt = t - holdDur
+          env = Math.exp(-rt / 0.055) * Math.max(0, 1 - rt / releaseSec)
+        }
+        const outVal = val * env
+        const outIdx = base + i
+        left[outIdx]! += outVal * gL
+        if (stereo) right[outIdx]! += outVal * gR
+      }
+      return
+    }
+
+    // Fallback procedural piano if bank is unavailable.
+    const f0 = 440 * 2 ** ((midi - 69) / 12)
+    const omega = (f0 * 2 * Math.PI) / rate
+    const decayRate = 1.15 * Math.pow(2, (midi - 60) / 26)
+    const h2 = f0 * 2 < nyq ? 0.30 : 0
+    const h3 = f0 * 3 < nyq ? 0.12 : 0
+    const h4 = f0 * 4 < nyq ? 0.05 : 0
+    const startIdx = Math.max(0, -base)
+    for (let i = startIdx; i < maxCount; i++) {
+      const p = i * omega
+      const t = i / rate
+      let env = Math.min(1, t * 95) * (0.68 * Math.exp(-decayRate * t) + 0.32 * Math.exp(-0.38 * decayRate * t))
+      if (t > holdDur) {
+        const rt = t - holdDur
+        env *= Math.exp(-rt / 0.055) * Math.max(0, 1 - rt / releaseSec)
+      }
       let wave = Math.sin(p)
-      if (h2) wave += h2 * Math.sin(p * 2.0005)
-      if (h3) wave += h3 * Math.sin(p * 3.0016)
-      if (h4) wave += h4 * Math.sin(p * 4.0038)
-      if (h5) wave += h5 * Math.sin(p * 5.0075)
-      if (h6) wave += h6 * Math.sin(p * 6.013)
-      out[base + i] += env * wave
+      if (h2) wave += h2 * Math.sin(p * 2.0005) * Math.exp(-decayRate * 1.8 * t)
+      if (h3) wave += h3 * Math.sin(p * 3.0016) * Math.exp(-decayRate * 2.8 * t)
+      if (h4) wave += h4 * Math.sin(p * 4.0038) * Math.exp(-decayRate * 3.8 * t)
+      const outIdx = base + i
+      left[outIdx]! += wave * env * gL
+      if (stereo) right[outIdx]! += wave * env * gR
     }
   }
+
+  // Warm open piano accompaniment for Evening Light in F2..E4 (fixing the previous F1..E2 sub-bass mud).
   const roots = [48,43,45,41,48,43,41,43,45,48,41,43,48,41,43,48]
-  if (song.id === demo.id) roots.forEach((base,i) => {
-    // Keep left-hand roots folded into F2..E3 (MIDI 41..52) so transposed bass stays warm rather than sub-bass mud.
+  if (accompany && song.id === demo.id) roots.forEach((base,i) => {
     const root = 41 + (((base + shift - 41) % 12) + 12) % 12
-    piano(i*3,root-12,2.8,.09)
-    piano(i*3+.75,root+7,1.8,.055)
-    piano(i*3+1.5,root+12,1.3,.06)
-    piano(i*3+2.25,root+7,.7,.04)
+    piano(i*3, root, 2.7, .17)
+    piano(i*3+.75, root+7, 1.8, .12)
+    piano(i*3+1.5, root+12, 1.35, .13)
+    piano(i*3+2.25, root+7, .75, .09)
   })
-  for(const p of song.phrases) for(const note of p.notes)
-    piano(note.start,note.midi,Math.min(song.duration-note.start,note.end-note.start+.06),.43)
-  // Subtle prime-spaced room reflections scaled to sample rate avoid metallic comb ringing while keeping vocal cues warm.
-  const dry = out.slice()
-  const tap1 = Math.round(1129 * rate / sampleRate)
-  const tap2 = Math.round(1787 * rate / sampleRate)
-  const tap3 = Math.round(2683 * rate / sampleRate)
+
+  // Render written left-hand / harmony accompaniment at +shift (track key only, never vocal octave-shifted).
+  if (accompany && song.accompaniment?.length) {
+    const acc = song.accompaniment
+    for (let i = 0; i < acc.length; i++) {
+      const note = acc[i]!
+      const dur = Math.min(song.duration - note.start, Math.max(0.05, note.end - note.start))
+      let chordCount = 1
+      for (let j = i - 1; j >= 0 && note.start - acc[j]!.start <= 0.03; j--) chordCount++
+      for (let j = i + 1; j < acc.length && acc[j]!.start - note.start <= 0.03; j++) chordCount++
+      piano(note.start, note.midi + shift, dur, 0.16 / Math.sqrt(chordCount))
+    }
+  }
+
+  // Render unphrased score guide notes (e.g. piano intro/interlude before lyrics begin) when playing full accompaniment.
+  if (accompany && song.guide?.length && (song.kind === 'score' || song.score)) {
+    for (const note of song.guide) {
+      const insidePhrase = song.phrases.some((p) => note.end > p.start + 0.01 && note.start < p.end - 0.01)
+      if (insidePhrase) continue
+      const dur = Math.min(song.duration - note.start, Math.max(0.05, note.end - note.start))
+      piano(note.start, note.midi + shift, dur, 0.44)
+    }
+  }
+
+  for (const p of song.phrases) {
+    const notes = p.notes
+    let lo = Infinity, hi = -Infinity
+    for (const n of notes) {
+      if (n.midi < lo) lo = n.midi
+      if (n.midi > hi) hi = n.midi
+    }
+    const span = Math.max(1, hi - lo)
+    for (let i = 0; i < notes.length; i++) {
+      const note = notes[i]!
+      const dur = Math.min(song.duration - note.start, Math.max(0.05, note.end - note.start))
+      // Musical phrase arch: gently swell toward higher melody notes and ease off on the phrase-final release.
+      let dyn = 1
+      if (notes.length >= 3) {
+        const contour = (note.midi - lo) / span
+        dyn = 0.91 + 0.15 * contour
+        if (i === notes.length - 1) dyn *= 0.93
+      }
+      if (dur < 0.22) dyn *= 0.84 + 0.16 * (dur / 0.22)
+      piano(note.start, note.midi, dur, 0.56 * dyn)
+    }
+  }
+
+  // Subtle prime-spaced room reflections scaled to sample rate for studio warmth without metallic ringing.
+  const dryL = left.slice()
+  const dryR = stereo ? right.slice() : dryL
+  const tap1 = Math.round((1031 * rate) / musicRate)
+  const tap2 = Math.round((1657 * rate) / musicRate)
+  const tap3 = Math.round((2593 * rate) / musicRate)
   let peak = 0
-  for (let i = 0; i < out.length; i++) {
-    let s = dry[i]!
-    if (i >= tap1) s += dry[i - tap1]! * 0.04
-    if (i >= tap2) s += dry[i - tap2]! * 0.028
-    if (i >= tap3) s += dry[i - tap3]! * 0.018
-    out[i] = s
-    const a = Math.abs(s)
-    if (a > peak) peak = a
+  for (let i = 0; i < totalFrames; i++) {
+    let sL = dryL[i]!
+    if (i >= tap1) sL += dryR[i - tap1]! * 0.032
+    if (i >= tap2) sL += dryL[i - tap2]! * 0.022
+    if (i >= tap3) sL += dryR[i - tap3]! * 0.014
+    left[i] = sL
+    const aL = Math.abs(sL)
+    if (aL > peak) peak = aL
+    if (stereo) {
+      let sR = dryR[i]!
+      if (i >= tap1) sR += dryL[i - tap1]! * 0.032
+      if (i >= tap2) sR += dryR[i - tap2]! * 0.022
+      if (i >= tap3) sR += dryL[i - tap3]! * 0.014
+      right[i] = sR
+      const aR = Math.abs(sR)
+      if (aR > peak) peak = aR
+    }
   }
   if (peak > 0.96) {
     const scale = 0.96 / peak
-    for (let i = 0; i < out.length; i++) out[i] *= scale
+    for (let i = 0; i < totalFrames; i++) {
+      left[i]! *= scale
+      if (stereo) right[i]! *= scale
+    }
   }
-  return out
+  return [left, right]
 }
 
-/** Render a short piano cue from notes timed relative to the start of the preview, in seconds. */
-export function pianoCue(notes: Note[], duration: number, rate = sampleRate) {
+/** Play a prepared melody as mono PCM at the requested sample rate using real Salamander Grand Piano samples. */
+export function playStudy(song: Song = demo, shift = 0, rate = sampleRate, accompany = true): Float32Array {
+  return renderPianoChannels(song, shift, rate, false, accompany)[0]
+}
+
+/** Play a prepared melody in 44.1 kHz stereo using real Salamander Grand Piano samples. */
+export function playStudyStereo(song: Song = demo, shift = 0, rate = musicRate, accompany = true): Stereo {
+  return renderPianoChannels(song, shift, rate, true, accompany)
+}
+
+/** Render a short mono piano cue from notes timed relative to the start of the preview, in seconds. */
+export function pianoCue(notes: Note[], duration: number, rate = sampleRate): Float32Array {
   return playStudy({id:'cue',kind:'demo',title:'',artist:'',bpm:80,duration,
     phrases:[{start:0,end:duration,text:'',notes}]}, 0, rate)
 }
 
-/** Pair the target note with the matching slice of a take that began at song time from and speed rate. */
+/** Render a short 44.1 kHz stereo piano cue from notes timed relative to the start of the preview, in seconds. */
+export function pianoCueStereo(notes: Note[], duration: number, rate = musicRate): Stereo {
+  return playStudyStereo({id:'cue',kind:'demo',title:'',artist:'',bpm:80,duration,
+    phrases:[{start:0,end:duration,text:'',notes}]}, 0, rate)
+}
+
+/** Pair the target note with the matching slice of a take (16 kHz mono) that began at song time from and speed rate. */
 export function noteComparison(note:Note, take:Float32Array, from:number, rate:number) {
   const start=Math.max(0,Math.round((note.start-from)*sampleRate/rate))
   const end=Math.min(take.length,Math.round((note.end-from)*sampleRate/rate))
@@ -152,6 +355,33 @@ export function noteComparison(note:Note, take:Float32Array, from:number, rate:n
   const pcm=new Float32Array(cue.length+voice.length)
   pcm.set(cue)
   // A short fade avoids a click if the boundary cuts through a vowel.
-  for(let i=0;i<voice.length;i++) pcm[cue.length+i]=voice[i]*Math.min(1,i/80,(voice.length-i-1)/80)
+  for(let i=0;i<voice.length;i++) pcm[cue.length+i]=voice[i]!*Math.min(1,i/80,(voice.length-i-1)/80)
   return {pcm,voiceAt:cue.length/sampleRate}
+}
+
+/** Pair a 44.1 kHz stereo Salamander piano target note with the upsampled matching slice of the singer's recorded take. */
+export function noteComparisonStereo(note:Note, take:Float32Array, from:number, rate:number): {channels:Stereo; voiceAt:number} {
+  const start=Math.max(0,Math.round((note.start-from)*sampleRate/rate))
+  const end=Math.min(take.length,Math.round((note.end-from)*sampleRate/rate))
+  const voice=take.subarray(start,end)
+  const length=Math.max(.65,Math.min(1.6,voice.length/sampleRate))
+  const cue=pianoCueStereo([{start:0,end:length,midi:note.midi}],length+.28,musicRate)
+  const vLen=Math.round(voice.length*musicRate/sampleRate)
+  const outL=new Float32Array(cue[0].length+vLen)
+  const outR=new Float32Array(cue[1].length+vLen)
+  outL.set(cue[0])
+  outR.set(cue[1])
+  const ratio=sampleRate/musicRate
+  const fade=Math.min(220,vLen>>2)
+  for (let i=0;i<vLen;i++) {
+    const pos=i*ratio
+    const idx=Math.min(voice.length-1,pos|0)
+    const next=Math.min(voice.length-1,idx+1)
+    const frac=pos-idx
+    let s=(voice[idx]??0)*(1-frac)+(voice[next]??0)*frac
+    if (fade>0) s*=Math.min(1,i/fade,(vLen-i-1)/fade)
+    outL[cue[0].length+i]=s
+    outR[cue[1].length+i]=s
+  }
+  return {channels:[outL,outR],voiceAt:cue[0].length/musicRate}
 }

@@ -240,6 +240,27 @@ describe('karaoke lyric timing', () => {
     assert.ok(durs[5]! >= 1.15, `expected held final vowel >= 1.15s, got ${durs[5]!.toFixed(2)}s`)
   })
 
+  it('skips a vowel held over from the previous line but keeps a first syllable that starts just before its line', () => {
+    const sr = 16000
+    /** First cue of a four-syllable line at 2.0s whose voice first sounds at `from` seconds and dips at 2.2s. */
+    const firstCue = (from: number) => {
+      const pcm = new Float32Array(sr * 5)
+      for (const [a, b] of [[from, 2.16], [2.28, 2.7], [2.8, 3.2], [3.3, 4.2]] as const) {
+        for (let i = Math.round(a * sr); i < Math.round(b * sr); i++) {
+          const t = i / sr
+          pcm[i] = 0.28 * (Math.sin(2 * Math.PI * 520 * t) + 0.45 * Math.sin(2 * Math.PI * 1040 * t))
+        }
+      }
+      const song: Song = {
+        id: 'held', kind: 'file', title: 'Held', artist: 'Singer', bpm: 100, duration: 5,
+        phrases: [{ start: 2, end: 4.6, text: '讓我將妳', notes: [] }],
+      }
+      return withVocalCues(song, pcm, true, sr).phrases[0]!.cues![0]!.start
+    }
+    assert.ok(Math.abs(firstCue(1.2) - 2.28) <= 0.06, `expected the re-attack near 2.28s, got ${firstCue(1.2)}`)
+    assert.ok(firstCue(1.94) <= 2.04, `expected the line's own onset near 2.0s, got ${firstCue(1.94)}`)
+  })
+
   it('groups rapid 2-character-per-beat phrases into 1-beat Jianpu brackets and ignores steady 1-beat phrases', () => {
     // 6 CJK chars in 1.35s at 136 BPM (beat = 0.441s -> 0.225s/char ≈ 2 chars/beat) => 3 pairs: [只是] [心中] [枷鎖].
     const fast: Phrase = {
@@ -262,6 +283,11 @@ describe('karaoke lyric timing', () => {
         [1, false, true],
       ],
     )
+    // Neighboring groups differ in color, and only a syllable carried across two pitches is slurred.
+    assert.deepEqual(fastSub.map(r => r.tone), ['a', 'a', 'b', 'b', 'a', 'a'])
+    const note = (start: number, end: number, midi: number) => ({ start, end, midi })
+    const slurred = { ...fast, notes: [note(0, 0.225, 60), note(0.225, 0.335, 62), note(0.335, 0.45, 64), note(0.45, 0.56, 64), note(0.56, 0.675, 64)] }
+    assert.deepEqual(phraseSubdivisions(slurred, 136).map(r => r.slur), [false, true, false, false, false, false])
 
     // Steady 1-char-per-beat phrase (0.45s/char at 136 BPM) => zero sub-beat beams.
     const steady: Phrase = {

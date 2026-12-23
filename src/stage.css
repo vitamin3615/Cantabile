@@ -243,6 +243,17 @@
   font-weight: 600;
 }
 
+.cantabile-stage__bar-word {
+  fill: rgba(246, 239, 255, 0.74);
+  font-size: 11px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.cantabile-stage__bar-word--dim {
+  fill: rgba(235, 226, 252, 0.36);
+}
+
 .cantabile-stage__connector {
   fill: none;
   stroke: rgba(198, 190, 255, 0.24);
@@ -301,7 +312,7 @@
   font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.02em;
-  color: rgba(235, 226, 252, 0.45);
+  color: rgba(235, 226, 252, 0.85);
 }
 
 .cantabile-stage__lyrics {
@@ -337,18 +348,54 @@
   line-height: 1.34;
 }
 
+.cantabile-stage__lyric-current:has([data-sub]) {
+  line-height: 1.38;
+}
+
+.cantabile-stage__lyric-current--cjk:has([data-sub]) {
+  line-height: 1.42;
+}
+
 .cantabile-stage__lyric-current--compact {
   font-size: clamp(17px, 2vw, 24px);
 }
 
 .cantabile-stage__token {
   display: inline;
-  color: #ffffff;
+  color: var(--tone, #ffffff);
+}
+
+.cantabile-stage__token[data-tone='a'] {
+  --tone: #cdbfff;
+}
+
+.cantabile-stage__token[data-tone='b'] {
+  --tone: #a4ead6;
+}
+
+/* A slur arcs over its syllable, as in Jianpu. */
+.cantabile-stage__token[data-slur] {
+  position: relative;
+  display: inline-block;
+}
+
+.cantabile-stage__token[data-slur]::before {
+  content: '';
+  position: absolute;
+  left: 0.12em;
+  right: 0.12em;
+  top: -0.17em;
+  height: 0.17em;
+  border-top: 2px solid currentColor;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  pointer-events: none;
 }
 
 .cantabile-stage__token[data-sub] {
   position: relative;
   display: inline-block;
+  line-height: 1.18;
+  padding-bottom: calc(0.14em + 7px);
 }
 
 .cantabile-stage__token[data-sub]::after {
@@ -356,9 +403,9 @@
   position: absolute;
   left: -0.02em;
   right: -0.02em;
-  bottom: -0.11em;
+  bottom: 4px;
   height: 2.5px;
-  background: rgba(255, 206, 170, 0.56);
+  background: var(--tone);
   pointer-events: none;
 }
 
@@ -376,8 +423,8 @@
 
 .cantabile-stage__token[data-sub='2']::after {
   height: 2px;
-  bottom: -0.08em;
-  box-shadow: 0 3.5px 0 rgba(255, 206, 170, 0.52);
+  bottom: 6.5px;
+  box-shadow: 0 3.5px 0 var(--tone);
 }
 
 .cantabile-stage__token--sung[data-sub]::after,
@@ -405,7 +452,7 @@
 }
 
 .cantabile-stage__token-base {
-  color: #ffffff;
+  color: var(--tone, #ffffff);
 }
 
 .cantabile-stage__token-fill {

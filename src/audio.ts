@@ -1,4 +1,5 @@
 import { detectMidi } from './analysis'
+import { pianoCue } from './demo'
 import { sampleRate, wav, waveBytes } from './lesson'
 import { musicRate } from './backing'
 import { acquireRecording } from './performanceAudio'
@@ -77,14 +78,14 @@ export function listen(source: Float32Array | Stereo, start: number, end: number
 
 interface Recording {
   start: number; end: number; bpm: number; rate: number; click: boolean; guide: Note[]
-  countIn?: number
+  countIn?: number; firstNote?: number; guideAudio?: Float32Array
   onTime: (time:number, count:number)=>void; onPitch: (point:Point)=>void
   onEnd: (pcm:Float32Array)=>void; onError: (message:string)=>void
 }
 
 /** Capture one complete take, synchronized to the requested lead-in (four beats by default) and optional guide. */
 export function record(options: Recording) {
-  const {start,end,bpm,rate,click,guide,onTime,onPitch,onEnd,onError} = options
+  const {start,end,bpm,rate,click,guide,firstNote,guideAudio,onTime,onPitch,onEnd,onError} = options
   const releaseMic = acquireRecording()
   const ctx = new AudioContext({sampleRate, latencyHint: 'interactive'})
   let stream: MediaStream | undefined, capture: AudioWorkletNode | undefined
@@ -99,17 +100,47 @@ export function record(options: Recording) {
     capture?.disconnect()
     void ctx.close()
   }
-  /** Queue a short tone at the given context time, in hertz, seconds and linear amplitude. */
-  function tone(at: number, hz: number, length: number, level: number) {
-    const osc = ctx.createOscillator(), volume = ctx.createGain()
-    osc.frequency.value = hz
-    volume.gain.setValueAtTime(0,at)
-    volume.gain.linearRampToValueAtTime(level, at+Math.min(.009,length/3))
-    volume.gain.linearRampToValueAtTime(level*.55, at+length*.75)
-    volume.gain.linearRampToValueAtTime(0, at+length)
-    osc.connect(volume).connect(ctx.destination)
-    osc.start(at)
-    osc.stop(at+length+.01)
+  /** Queue a pitch-neutral wooden percussion click so the count-in never implants a competing musical pitch. */
+  function clickTick(at: number, accent: boolean, level: number) {
+    const dur = 0.022
+    const buf = ctx.createBuffer(1, Math.max(1, Math.round(dur * sampleRate)), sampleRate)
+    const ch = buf.getChannelData(0)
+    let state = (accent ? 1337 : 7331) >>> 0
+    for (let i = 0; i < ch.length; i++) {
+      const t = i / sampleRate
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0
+      const noise = (state / 0xffffffff) * 2 - 1
+      const thud = Math.sin(2 * Math.PI * ((accent ? 360 : 280) * Math.exp(-t * 140)) * t)
+      const env = Math.exp(-t / (accent ? 0.0055 : 0.0042))
+      ch[i] = (0.55 * noise + 0.45 * thud) * env
+    }
+    const src = ctx.createBufferSource()
+    const filter = ctx.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.frequency.value = accent ? 1900 : 1450
+    filter.Q.value = 1.4
+    const vol = ctx.createGain()
+    vol.gain.setValueAtTime(level * 1.6, at)
+    src.buffer = buf
+    src.connect(filter).connect(vol).connect(ctx.destination)
+    src.start(at)
+  }
+  /** Schedule a mono 16 kHz PCM buffer into the Web Audio output clock with an optional clean cutoff before recording. */
+  function schedulePcm(samples: Float32Array, at: number, level: number, cutBefore?: number) {
+    if (!samples.length) return
+    const buf = ctx.createBuffer(1, samples.length, sampleRate)
+    buf.getChannelData(0).set(samples)
+    const src = ctx.createBufferSource()
+    const vol = ctx.createGain()
+    vol.gain.setValueAtTime(level, at)
+    if (cutBefore !== undefined && cutBefore > at + 0.05) {
+      vol.gain.setValueAtTime(level, Math.max(at, cutBefore - 0.06))
+      vol.gain.linearRampToValueAtTime(0, cutBefore)
+    }
+    src.buffer = buf
+    src.connect(vol).connect(ctx.destination)
+    src.start(at)
+    if (cutBefore !== undefined && cutBefore > at) src.stop(cutBefore + 0.01)
   }
   /** Request permission from this gesture, then put cues and sample capture on the same clock. */
   async function begin() {
@@ -142,8 +173,28 @@ export function record(options: Recording) {
       if (!done) { stop(); onError('Microphone disconnected. Reconnect it and try again.') }
     }
     for (let b=-countIn; b<(click ? length/sampleRate/beat : 0); b++)
-      tone(zero+b*beat, b%4===0 ? 1280 : 875, .046, b<0 ? .22 : .11)
-    for (const n of guide) tone(zero+(n.start-start)/rate,440*2**((n.midi-69)/12),(n.end-n.start)/rate,.09)
+      clickTick(zero+b*beat, b%4===0, b<0 ? .24 : .12)
+    // Give the singer their exact starting pitch on real piano over beats -4..-2, fading out cleanly before recording starts.
+    if (countIn >= 4 && firstNote !== undefined && Number.isFinite(firstNote)) {
+      const cueAt = zero - countIn * beat + 0.02
+      const cueEnd = Math.min(zero - 0.14, zero - beat * 1.05)
+      const cueDur = cueEnd - cueAt
+      if (cueDur >= 0.25) {
+        const cuePcm = pianoCue([{start:0, end:Math.min(1.2, cueDur - 0.1), midi:firstNote}], cueDur + 0.05, sampleRate)
+        schedulePcm(cuePcm, cueAt, 0.30, cueEnd)
+      }
+    }
+    if (guideAudio && guideAudio.length > 0) {
+      schedulePcm(guideAudio, zero, 0.17)
+    } else if (guide.length > 0) {
+      const shiftedGuide = guide.map(n => ({
+        start: Math.max(0, (n.start - start) / rate),
+        end: Math.max(0.05, (n.end - start) / rate),
+        midi: n.midi,
+      }))
+      const guidePcm = pianoCue(shiftedGuide, (end - start) / rate + 0.22, sampleRate)
+      schedulePcm(guidePcm, zero, 0.20)
+    }
     /** Update beat countdown and cursor from the recording clock. */
     function tick() {
       const delta = ctx.currentTime-zero

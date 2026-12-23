@@ -1,4 +1,6 @@
 import { ANY_CJK_RE, Karaoke, findActivePhraseIndex } from './Karaoke';
+import { chooseOctaveShift } from './analysis';
+import { clock } from './lesson';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import type { Note, Phrase, Point, Song } from './types';
@@ -14,6 +16,7 @@ export interface StageProps {
   points: Point[];
   phase: StagePhase;
   count: number;
+  octaveShift?: number;
   onSeek: (time: number) => void;
 }
 
@@ -62,10 +65,10 @@ const VOICED_GAP_SECONDS = 0.18;
 const MAX_JUMP_SEMITONES = 9;
 const LIVE_TIP_WINDOW_SECONDS = 0.22;
 
-const LEFT_GUTTER = 48;
+const LEFT_GUTTER = 20;
 const RIGHT_MARGIN = 20;
 const TOP_MARGIN = 14;
-const BOTTOM_MARGIN = 14;
+const BOTTOM_MARGIN = 16;
 
 
 
@@ -424,6 +427,8 @@ function buildContourGeometry(
   currentTime: number,
   timeToX: (t: number) => number,
   midiToY: (m: number) => number,
+  minY: number,
+  maxY: number,
 ): ContourGeometry {
   if (points.length === 0) {
     return { paths: [], dots: [], liveTip: null };
@@ -472,7 +477,7 @@ function buildContourGeometry(
 
     if (seg.length === 1) {
       const only = seg[0];
-      if (only) dots.push({ x: timeToX(only.time), y: midiToY(only.midi) });
+      if (only) dots.push({ x: timeToX(only.time), y: clamp(midiToY(only.midi), minY, maxY) });
       continue;
     }
 
@@ -481,7 +486,7 @@ function buildContourGeometry(
       const point = seg[i];
       if (!point) continue;
       const x = timeToX(point.time);
-      const y = midiToY(point.midi);
+      const y = clamp(midiToY(point.midi), minY, maxY);
       const last = coords[coords.length - 1];
       const isFinal = i === seg.length - 1;
       if (!last || isFinal || Math.abs(x - last.x) >= 1.2 || Math.abs(y - last.y) >= 0.8) {
@@ -497,7 +502,9 @@ function buildContourGeometry(
     }
   }
 
-  const liveTip = liveCandidate ? { x: timeToX(liveCandidate.time), y: midiToY(liveCandidate.midi) } : null;
+  const liveTip = liveCandidate
+    ? { x: timeToX(liveCandidate.time), y: clamp(midiToY(liveCandidate.midi), minY, maxY) }
+    : null;
   return { paths, dots, liveTip };
 }
 
@@ -529,11 +536,12 @@ function getStatusMeta(phase: StagePhase, count: number): StatusMeta {
 }
 
 /** Renders the real-time musical pitch stage, live vocal contour overlay, and karaoke lyric lines. */
-export default function Stage({ song, first, last, time, points, phase, count, onSeek }: StageProps) {
+export default function Stage({ song, first, last, time, points, phase, count, octaveShift, onSeek }: StageProps) {
   const uid = useId().replace(/:/g, '');
   const plotRef = useRef<HTMLDivElement | null>(null);
   const [plotSize, setPlotSize] = useState<{ width: number; height: number }>({ width: 840, height: 200 });
   const [hoverX, setHoverX] = useState<number | null>(null);
+  const liveOctaveRef = useRef<number | null>(null);
 
   const dragRef = useRef<{ active: boolean; pointerId: number; startX: number; moved: boolean }>({
     active: false,
@@ -609,6 +617,20 @@ export default function Stage({ song, first, last, time, points, phase, count, o
   const passageNotes = useMemo(() => collectIndexedNotes(activePhrases), [activePhrases]);
   const allSongNotes = useMemo(() => collectIndexedNotes(song.phrases), [song.phrases]);
   const sortedPoints = useMemo(() => normalizePoints(points), [points]);
+
+  // Lock a single consistent octave shift during live singing (matching the scorer) without folding individual misses.
+  if (phase !== 'singing') liveOctaveRef.current = null;
+  else if (liveOctaveRef.current === null && sortedPoints.length >= 8 && passageNotes.length > 0) {
+    liveOctaveRef.current = chooseOctaveShift(sortedPoints, passageNotes);
+  }
+  const effectiveOctaveShift =
+    phase === 'singing'
+      ? (liveOctaveRef.current ?? 0)
+      : (octaveShift ?? (sortedPoints.length >= 4 && passageNotes.length > 0 ? chooseOctaveShift(sortedPoints, passageNotes) : 0));
+  const shiftedPoints = useMemo(
+    () => (effectiveOctaveShift ? sortedPoints.map((p) => ({ time: p.time, midi: p.midi + effectiveOctaveShift })) : sortedPoints),
+    [sortedPoints, effectiveOctaveShift],
+  );
 
   const activeIdx = useMemo(() => findActivePhraseIndex(activePhrases, safeTime), [activePhrases, safeTime]);
   const currentPhrase = activePhrases[activeIdx];
@@ -871,9 +893,77 @@ export default function Stage({ song, first, last, time, points, phase, count, o
   }, [visibleNotes, timeToX, midiToY, activePhrases.length, activeIdx]);
 
   const contour = useMemo(
-    () => buildContourGeometry(sortedPoints, displayView.start, displayView.end, safeTime, timeToX, midiToY),
-    [sortedPoints, displayView.start, displayView.end, safeTime, timeToX, midiToY],
+    () => buildContourGeometry(
+      shiftedPoints,
+      displayView.start,
+      displayView.end,
+      safeTime,
+      timeToX,
+      midiToY,
+      TOP_MARGIN + 3,
+      height - BOTTOM_MARGIN - 3,
+    ),
+    [shiftedPoints, displayView.start, displayView.end, safeTime, timeToX, midiToY, height],
   );
+
+  const hitNotes = useMemo(() => {
+    const hits = new Set<number>();
+    if (!shiftedPoints.length || !visibleNotes.length) return hits;
+    for (let i = 0; i < visibleNotes.length; i += 1) {
+      const note = visibleNotes[i]!;
+      const lo = lowerBoundPoints(shiftedPoints, note.start);
+      const vals: number[] = [];
+      for (let j = lo; j < shiftedPoints.length; j += 1) {
+        const pt = shiftedPoints[j]!;
+        if (pt.time > note.end) break;
+        vals.push(pt.midi);
+      }
+      const needPts = Math.max(2, Math.min(6, Math.round(((note.end - note.start) * 0.35) / 0.02)));
+      if (vals.length >= needPts) {
+        vals.sort((a, b) => a - b);
+        const med = vals[vals.length >> 1]!;
+        if (Math.abs(med - note.midi) <= 0.52) hits.add(i);
+      }
+    }
+    return hits;
+  }, [shiftedPoints, visibleNotes]);
+
+  const barLabels = useMemo(() => {
+    if (timeSpan > 16 || !visibleNotes.length) return [];
+    const labels: Array<{ key: string; text: string; x: number; y: number; dimmed: boolean }> = [];
+    let lastRight = -Infinity;
+    for (let pIdx = 0; pIdx < activePhrases.length; pIdx += 1) {
+      const phrase = activePhrases[pIdx]!;
+      const timed = phrase.words?.length ? phrase.words : phrase.cues;
+      if (!timed?.length) continue;
+      const dimmed = activePhrases.length > 1 && pIdx !== activeIdx;
+      for (let tIdx = 0; tIdx < timed.length; tIdx += 1) {
+        const tok = timed[tIdx]!;
+        const text = tok.text.trim();
+        if (!text || tok.end < displayView.start || tok.start > displayView.end) continue;
+        let match: IndexedNote | undefined;
+        let bestDist = Infinity;
+        for (const n of visibleNotes) {
+          if (n.phraseIndex !== pIdx) continue;
+          const overlap = Math.min(n.end, tok.end) - Math.max(n.start, tok.start);
+          if (overlap > 0.02) { match = n; break; }
+          const dist = Math.abs(n.start - tok.start);
+          if (dist < 0.18 && dist < bestDist) { bestDist = dist; match = n; }
+        }
+        if (!match) continue;
+        const cjk = ANY_CJK_RE.test(text);
+        const estW = text.length * (cjk ? 11.5 : 6.4);
+        const rawX = timeToX(Math.max(match.start, tok.start));
+        const x = clamp(rawX, LEFT_GUTTER + 4, width - RIGHT_MARGIN - estW - 2);
+        // CJK characters read apart without a word space, so quick syllables keep their labels.
+        if (x < lastRight + (cjk ? 1 : 8)) continue;
+        const y = Math.min(height - 4, midiToY(match.midi) + clamp((plotHeight / midiSpan) * 0.7, 10, 16.5) / 2 + 12);
+        labels.push({ key: `${pIdx}-${tIdx}`, text, x, y, dimmed });
+        lastRight = x + estW;
+      }
+    }
+    return labels;
+  }, [activePhrases, activeIdx, timeSpan, visibleNotes, displayView.start, displayView.end, timeToX, midiToY, width, height, plotHeight, midiSpan]);
 
   const rawPlayheadX = timeToX(safeTime);
   const playheadVisible = rawPlayheadX >= LEFT_GUTTER - 6 && rawPlayheadX <= width - RIGHT_MARGIN + 6;
@@ -897,12 +987,16 @@ export default function Stage({ song, first, last, time, points, phase, count, o
 
   const isLongLyric = currentText.length > (isCjk ? 27 : 44);
   const showEmptyHint = passageNotes.length === 0 && sortedPoints.length === 0;
+  // A long solo leaves the stage without bars, so say when the melody continues.
+  const inBreak = passageNotes.length > 0 && visibleNotes.length === 0;
+  const nextNote = inBreak ? passageNotes.find((n) => n.start > safeTime) : undefined;
   const showLiveTip = (phase === 'singing' || phase === 'replay') && contour.liveTip !== null;
 
   const plotClipId = `${uid}-plot-clip`;
   const replayClipId = `${uid}-replay-clip`;
   const pillGradId = `${uid}-pill`;
   const pillActiveGradId = `${uid}-pill-active`;
+  const pillHitGradId = `${uid}-pill-hit`;
   const pillDimGradId = `${uid}-pill-dim`;
   const voiceGradId = `${uid}-voice`;
   const playheadGradId = `${uid}-playhead`;
@@ -910,6 +1004,11 @@ export default function Stage({ song, first, last, time, points, phase, count, o
   const voiceHaloId = `${uid}-voice-halo`;
   const pillGlowId = `${uid}-pill-glow`;
   const pillGlowActiveId = `${uid}-pill-glow-active`;
+  const pillGlowHitId = `${uid}-pill-glow-hit`;
+  const octaveNote =
+    effectiveOctaveShift !== 0
+      ? ` (shown ${Math.abs(effectiveOctaveShift / 12)} oct ${effectiveOctaveShift > 0 ? 'up' : 'down'})`
+      : '';
 
   return (
     <section
@@ -929,7 +1028,7 @@ export default function Stage({ song, first, last, time, points, phase, count, o
               <svg className="cantabile-stage__swatch-line" viewBox="0 0 22 10" aria-hidden="true">
                 <path d="M 1.5 6.5 C 5.5 2, 9.5 8.5, 14 4.5 C 16.5 2.4, 18.8 3.2, 20.5 5" />
               </svg>
-              <span>Your voice</span>
+              <span>Your voice — keep your line on the bars{octaveNote}</span>
             </span>
           </div>
 
@@ -994,6 +1093,12 @@ export default function Stage({ song, first, last, time, points, phase, count, o
                 <stop offset="100%" stopColor="#b0b4ff" />
               </linearGradient>
 
+              <linearGradient id={pillHitGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#f7ffef" />
+                <stop offset="48%" stopColor="#bfead4" />
+                <stop offset="100%" stopColor="#8ed4b7" />
+              </linearGradient>
+
               <linearGradient id={pillDimGradId} x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop offset="0%" stopColor="#b8afe8" />
                 <stop offset="100%" stopColor="#8388d6" />
@@ -1031,6 +1136,10 @@ export default function Stage({ song, first, last, time, points, phase, count, o
               <filter id={pillGlowActiveId} x="-30%" y="-90%" width="160%" height="280%">
                 <feDropShadow dx="0" dy="0" stdDeviation="5.5" floodColor="#d6ceff" floodOpacity="0.68" />
               </filter>
+
+              <filter id={pillGlowHitId} x="-30%" y="-90%" width="160%" height="280%">
+                <feDropShadow dx="0" dy="0" stdDeviation="5.5" floodColor="#9be2c4" floodOpacity="0.72" />
+              </filter>
             </defs>
 
             <g className="cantabile-stage__grid">
@@ -1038,24 +1147,14 @@ export default function Stage({ song, first, last, time, points, phase, count, o
                 const y = midiToY(midi);
                 const isOctaveC = ((midi % 12) + 12) % 12 === 0;
                 return (
-                  <g key={midi}>
-                    <line
-                      x1={LEFT_GUTTER}
-                      y1={y}
-                      x2={width - RIGHT_MARGIN}
-                      y2={y}
-                      className={isOctaveC ? 'cantabile-stage__grid-line cantabile-stage__grid-line--c' : 'cantabile-stage__grid-line'}
-                    />
-                    <text
-                      x={LEFT_GUTTER - 10}
-                      y={y}
-                      textAnchor="end"
-                      dominantBaseline="central"
-                      className={isOctaveC ? 'cantabile-stage__note-label cantabile-stage__note-label--c' : 'cantabile-stage__note-label'}
-                    >
-                      {midiToNoteName(midi)}
-                    </text>
-                  </g>
+                  <line
+                    key={midi}
+                    x1={LEFT_GUTTER}
+                    y1={y}
+                    x2={width - RIGHT_MARGIN}
+                    y2={y}
+                    className={isOctaveC ? 'cantabile-stage__grid-line cantabile-stage__grid-line--c' : 'cantabile-stage__grid-line'}
+                  />
                 );
               })}
             </g>
@@ -1090,13 +1189,16 @@ export default function Stage({ song, first, last, time, points, phase, count, o
                   phase === 'countdown' &&
                   isInActivePhrase &&
                   (prev === undefined || prev.phraseIndex !== note.phraseIndex);
+                const isHit = hitNotes.has(idx);
                 const isBright = isPlayingNote || isCountdownLead;
 
-                const fillUrl = isBright
-                  ? `url(#${pillActiveGradId})`
-                  : isInActivePhrase
-                    ? `url(#${pillGradId})`
-                    : `url(#${pillDimGradId})`;
+                const fillUrl = isHit
+                  ? `url(#${pillHitGradId})`
+                  : isBright
+                    ? `url(#${pillActiveGradId})`
+                    : isInActivePhrase
+                      ? `url(#${pillGradId})`
+                      : `url(#${pillDimGradId})`;
 
                 return (
                   <g
@@ -1111,7 +1213,7 @@ export default function Stage({ song, first, last, time, points, phase, count, o
                       rx={pillRadius}
                       ry={pillRadius}
                       fill={fillUrl}
-                      filter={isBright ? `url(#${pillGlowActiveId})` : isInActivePhrase ? `url(#${pillGlowId})` : undefined}
+                      filter={isHit ? `url(#${pillGlowHitId})` : isBright ? `url(#${pillGlowActiveId})` : isInActivePhrase ? `url(#${pillGlowId})` : undefined}
                     />
                     <rect
                       x={x + 0.75}
@@ -1121,12 +1223,23 @@ export default function Stage({ song, first, last, time, points, phase, count, o
                       rx={Math.max(1, pillRadius - 0.75)}
                       ry={Math.max(1, pillRadius - 0.75)}
                       fill="none"
-                      stroke={isBright ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.28)'}
+                      stroke={isHit ? 'rgba(235, 255, 245, 0.74)' : isBright ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.28)'}
                       strokeWidth={1}
                     />
                   </g>
                 );
               })}
+
+              {barLabels.map((lbl) => (
+                <text
+                  key={lbl.key}
+                  x={lbl.x}
+                  y={lbl.y}
+                  className={lbl.dimmed ? 'cantabile-stage__bar-word cantabile-stage__bar-word--dim' : 'cantabile-stage__bar-word'}
+                >
+                  {lbl.text}
+                </text>
+              ))}
 
               {hoverX !== null && (
                 <line
@@ -1227,6 +1340,11 @@ export default function Stage({ song, first, last, time, points, phase, count, o
           {showEmptyHint && (
             <div className="cantabile-stage__empty-hint" aria-hidden="true">
               {activePhrases.length === 0 ? 'No melody loaded' : 'No pitch guide notes'}
+            </div>
+          )}
+          {inBreak && (
+            <div className="cantabile-stage__empty-hint">
+              {nextNote ? `Instrumental · melody continues at ${clock(nextNote.start)}` : 'Instrumental · no more melody'}
             </div>
           )}
         </div>

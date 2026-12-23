@@ -62,12 +62,14 @@ export function waveBytes(channels:Float32Array[], rate:number) {
 }
 
 export interface Entry {
-  song: Song; history: Attempt[]; method: 'written'|'estimated'|'gemini'|'manual'
+  song: Song; history: Attempt[]; method: 'written'|'estimated'|'gemini'|'manual'|'score'
   lyrics?: LyricInfo; mapRevision?: number
   // A number pins a song to that key. No override follows the voice profile.
   shift?: number
   // True once locally estimated guide notes have been refined from an isolated vocal stem.
   vocalRefined?: boolean
+  // File name of sheet music chosen at import, waiting for separated vocals before it can be matched.
+  pendingScore?: string
 }
 
 /** Read previous song metadata and feedback, leaving recordings in memory only. */

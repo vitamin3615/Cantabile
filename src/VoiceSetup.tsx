@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Check, Headphones, Mic, RotateCcw, Square, Volume2 } from 'lucide-react'
 import { analyze, midiToName, track } from './analysis'
 import { listen, record } from './audio'
+import { musicRate } from './backing'
 import { makeEcho, measureHold, MIN_MIDI, MAX_MIDI } from './calibration'
-import { pianoCue, playStudy } from './demo'
+import { pianoCueStereo, playStudyStereo } from './demo'
 import { sampleRate } from './lesson'
 import type { Metrics, Point, Song, VoiceProfile, VoiceSettings } from './types'
 import './voice.css'
@@ -83,12 +84,12 @@ export function VoiceSetup({settings,save,close}: {
     setHolds(holds.slice(0,i));setEchoScore(undefined)
     setForget(false)
   }
-  /** Play a single reference pitch or the personalized five-note exercise. */
+  /** Play a single reference pitch or the personalized five-note exercise on sampled 44.1 kHz grand piano. */
   function hear(midi?:number) {
     stop.current?.();setProblem('');setTime(0)
-    const audio = midi===undefined ? playStudy(melody!) : pianoCue([{start:0,end:1,midi}],1.2)
+    const audio = midi===undefined ? playStudyStereo(melody!) : pianoCueStereo([{start:0,end:1,midi}],1.2)
     setPhase('play')
-    stop.current=listen(audio,0,audio.length/sampleRate,1,setTime,error=>{
+    stop.current=listen(audio,0,audio[0].length/musicRate,1,setTime,error=>{
       stop.current=undefined;setPhase('ready');setTime(0)
       if (error) setProblem(error)
     })

@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { describe, it } from 'node:test'
 import ort from 'onnxruntime-node'
 import { analyze, detectMidi, highPass2, offlineLesson, track } from '../src/analysis'
 import { accompaniment, addMelody, blockSize, limitJointPeak, musicRate, splitBacking, vocalStem } from '../src/backing'
 import type { BackingStemsOut } from '../src/backing'
 import { makeEcho, measureHold } from '../src/calibration'
-import { playStudy, voiceWarmup, warmup } from '../src/demo'
+import { pianoBankLoaded, playStudy, playStudyStereo, voiceWarmup, warmup } from '../src/demo'
 import { bestOctave, fitStats, recommendKey, recommendShift, transpose } from '../src/fit'
 import { sampleRate, waveBytes } from '../src/lesson'
 import { inferSong, rankLyrics } from '../src/lyricMatch'
 import { autoOffset, verifiedAutoOffset, withVocalCues } from '../src/lyrics'
-import type { Note, Point, Song, Stereo, VoiceProfile } from '../src/types'
+import { alignScore, compilePdfScore, placeLyrics, readEop, readMidi, scorePhrases } from '../src/score'
+import type { Note, Phrase, Point, Song, Stereo, VoiceProfile } from '../src/types'
 
 /** Convert MIDI note number to Hz (A4 = 440 Hz). */
 function midiHz(midi: number): number {
@@ -292,7 +294,8 @@ describe('Gold Standard 2 — mir_eval.transcription Dual-Mode Melody & 44.1 kHz
     assert.ok(noteCOnPF1(chromNotes, chromRef) >= 0.95)
   })
 
-  it('renders native 44.1 kHz piano cues with <= 2 cents pitch error, <= 2 ms onset error, and zero clipping', () => {
+  it('renders native 44.1 kHz sampled Salamander Grand Piano cues with <= 2.5 cents pitch error, <= 2 ms onset error, stereo overtone decay, and zero clipping', () => {
+    assert.equal(pianoBankLoaded(), true, 'expected real Salamander Grand Piano multisample bank to be loaded')
     const notes: Note[] = [
       { start: 0.25, end: 0.85, midi: 55 },
       { start: 1.25, end: 1.85, midi: 62 },
@@ -310,20 +313,76 @@ describe('Gold Standard 2 — mir_eval.transcription Dual-Mode Melody & 44.1 kHz
       peak = Math.max(peak, Math.abs(pcm44[i]!))
     }
     assert.ok(peak <= 0.961, `expected peak <= 0.96, got ${peak}`)
+    const [stL, stR] = playStudyStereo(song, 0, musicRate)
+    assert.equal(stL.length, Math.ceil(3.4 * musicRate))
+    assert.equal(stR.length, Math.ceil(3.4 * musicRate))
+    let stPeak = 0, stDiff = 0
+    for (let i = 0; i < stL.length; i++) {
+      assert.ok(Number.isFinite(stL[i]) && Number.isFinite(stR[i]), 'non-finite stereo piano sample')
+      stPeak = Math.max(stPeak, Math.abs(stL[i]!), Math.abs(stR[i]!))
+      stDiff = Math.max(stDiff, Math.abs(stL[i]! - stR[i]!))
+    }
+    assert.ok(stPeak <= 0.961, `expected stereo peak <= 0.96, got ${stPeak}`)
+    assert.ok(stDiff > 0.005, `expected genuine stereo spread/reflections, got max |L-R|=${stDiff}`)
+
     for (const n of notes) {
       const midStart = Math.round((n.start + 0.15) * musicRate)
       const est = detectMidi(pcm44.subarray(midStart, midStart + 4096), musicRate)
       assert.notEqual(est, null)
       assert.ok(Math.abs(est! - n.midi) * 100 <= 2.5, `MIDI ${n.midi} piano error ${(Math.abs(est! - n.midi) * 100).toFixed(2)}c`)
-      // Onset accuracy: first sample exceeding 5% of note peak within 2 ms of n.start.
+      // Onset accuracy: first hammer-transient sample exceeding 0.005 (~1% of peak) within 2 ms of n.start.
       const winStart = Math.max(0, Math.round((n.start - 0.01) * musicRate))
       const winEnd = Math.min(pcm44.length, Math.round((n.start + 0.02) * musicRate))
       let onsetIdx = -1
       for (let i = winStart; i < winEnd; i++) {
-        if (Math.abs(pcm44[i]!) >= 0.02) { onsetIdx = i; break }
+        if (Math.abs(pcm44[i]!) >= 0.005) { onsetIdx = i; break }
       }
       assert.ok(onsetIdx >= 0 && Math.abs(onsetIdx / musicRate - n.start) <= 0.002, `onset error > 2 ms at ${n.start}s`)
     }
+
+    // Acoustic timbre check on D4 (MIDI 62, f0=293.66 Hz): real Yamaha C5 strings have rich overtones above 6*f0 and natural prompt decay.
+    const f0D4 = midiHz(62)
+    const nWin = 2048
+    const earlyAt = Math.round((1.25 + 0.03) * musicRate)
+    const lateAt = Math.round((1.25 + 0.48) * musicRate)
+    let hiE = 0, totE = 0
+    for (let bin = 4; bin <= 350; bin++) {
+      const freq = (bin * musicRate) / nWin
+      let re = 0, im = 0
+      for (let i = 0; i < nWin; i++) {
+        const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (nWin - 1))
+        const s = (pcm44[earlyAt + i] ?? 0) * w
+        const ang = (2 * Math.PI * bin * i) / nWin
+        re += s * Math.cos(ang)
+        im -= s * Math.sin(ang)
+      }
+      const e = re * re + im * im
+      totE += e
+      if (freq >= 6.8 * f0D4) hiE += e
+    }
+    const hiMagRatio = totE > 0 ? Math.sqrt(hiE / totE) : 0
+    let earlySq = 0, lateSq = 0
+    for (let i = 0; i < nWin; i++) {
+      const a = pcm44[earlyAt + i] ?? 0
+      const b = pcm44[lateAt + i] ?? 0
+      earlySq += a * a
+      lateSq += b * b
+    }
+    const rmsEarly = Math.sqrt(earlySq / nWin)
+    const rmsLate = Math.sqrt(lateSq / nWin)
+    assert.ok(hiMagRatio > 0.05, `expected rich >=6.8*f0 acoustic piano overtones (> 5%), got ${(hiMagRatio * 100).toFixed(2)}%`)
+    assert.ok(rmsEarly > rmsLate * 1.8, `expected struck-string prompt decay (> 1.8x), got ${(rmsEarly / Math.max(1e-9, rmsLate)).toFixed(2)}x`)
+  })
+
+  it('keeps wide operatic vibrato and off-A440 tuning as one unsplit integer note', () => {
+    const sr = 16000
+    const tone = synthVoice(64.32, 1.4, sr, { vibHz: 5.8, vibCents: 75 })
+    const pcm = new Float32Array(Math.round(sr * 1.9))
+    pcm.set(tone, Math.round(sr * 0.25))
+    const notes = offlineLesson(pcm, sr, 'VibratoOffTune', true).phrases.flatMap((p) => p.notes)
+    assert.equal(notes.length, 1, `expected 1 unsplit note under +-75c vibrato, got ${notes.length} (${notes.map((n) => n.midi).join(',')})`)
+    assert.equal(notes[0]!.midi, 64, `expected off-A440 (+32c) compensation to MIDI 64, got ${notes[0]!.midi}`)
+    assert.ok(notes[0]!.end - notes[0]!.start >= 1.2, `expected full sustained duration >= 1.2s, got ${(notes[0]!.end - notes[0]!.start).toFixed(2)}s`)
   })
 })
 
@@ -607,7 +666,7 @@ describe('Gold Standard 5 — Lyric Sync, Silence-Safe autoOffset, Polyrhythmic 
 
   it('validates end-to-end metadata, bass rejection, direct vocal melody, and DP cues on real Mandarin rock MP3', async () => {
     const mp3 = 'C:\\Projects\\DailyUse\\Temp\\伍佰 & China Blue - 挪威的森林.mp3'
-    const ffmpeg = 'C:\\Users\\sysum\\miniconda3\\envs\\MyConda\\Library\\bin\\ffmpeg.exe'
+    const ffmpeg = join(homedir(), 'miniconda3/envs/MyConda/Library/bin/ffmpeg.exe')
     const modelPath = resolve('models', 'htdemucs.onnx')
     if (!existsSync(mp3) || !existsSync(ffmpeg) || !existsSync(modelPath)) return
 
@@ -685,6 +744,358 @@ describe('Gold Standard 5 — Lyric Sync, Silence-Safe autoOffset, Polyrhythmic 
       const medDur = durs[durs.length >> 1]!
       const lastDur = p2Cues[12]!.end - p2Cues[12]!.start
       assert.ok(lastDur >= 0.55 && lastDur > medDur * 1.25, `expected held final vowel '瑕' >= 0.55s and > 1.25x median (${medDur.toFixed(2)}s), got ${lastDur.toFixed(2)}s`)
+    } finally {
+      await sess.release()
+    }
+  })
+})
+
+/** Build a compact multi-track Format-1 MIDI fixture with a tempo change, RH melody, LH chords, and channel-10 drums. */
+function makeMidiFixture(): Uint8Array {
+  const trackChunk = (events: number[]): number[] => [
+    0x4d, 0x54, 0x72, 0x6b,
+    (events.length >>> 24) & 255, (events.length >>> 16) & 255, (events.length >>> 8) & 255, events.length & 255,
+    ...events,
+  ]
+  const vlq = (v: number): number[] => {
+    const out = [v & 0x7f]
+    let x = v >>> 7
+    while (x > 0) { out.unshift((x & 0x7f) | 0x80); x >>>= 7 }
+    return out
+  }
+  const str = (s: string) => Array.from(s, (c) => c.charCodeAt(0))
+  // 480 TPQ, 120 BPM (500,000 us/qtr = 0x07A120), then 4/4.
+  const t0 = trackChunk([
+    0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20,
+    0, 0xff, 0x58, 4, 4, 2, 24, 8,
+    0, 0xff, 0x2f, 0,
+  ])
+  // Track 1: Right Hand melody (C5, D5, E5, G5 — each 1 quarter = 0.5s).
+  const rhName = str('Right Hand Melody')
+  const t1 = trackChunk([
+    0, 0xff, 0x03, rhName.length, ...rhName,
+    0, 0x90, 72, 90, ...vlq(480), 0x80, 72, 0,
+    0, 0x90, 74, 90, ...vlq(480), 0x80, 74, 0,
+    0, 0x90, 76, 90, ...vlq(480), 0x80, 76, 0,
+    0, 0x90, 79, 90, ...vlq(480), 0x80, 79, 0,
+    0, 0xff, 0x2f, 0,
+  ])
+  // Track 2: Left Hand C-major chord (C3+G3 for 4 quarters = 2.0s) + drum channel 10 (0x99) that must be ignored.
+  const t2 = trackChunk([
+    0, 0x91, 48, 70, 0, 0x91, 55, 70, 0, 0x99, 36, 100,
+    ...vlq(480), 0x89, 36, 0,
+    ...vlq(1440), 0x81, 48, 0, 0, 0x81, 55, 0,
+    0, 0xff, 0x2f, 0,
+  ])
+  const header = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 3, 0x01, 0xe0]
+  return new Uint8Array([...header, ...t0, ...t1, ...t2])
+}
+
+describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & MP3 Subsequence DTW', () => {
+  it('parses Format-1 MIDI (excluding drums) and compiles both Jianpu and 5-line Staff PDF token scores', () => {
+    // 1. MIDI Format-1 parser.
+    const mid = readMidi(makeMidiFixture(), 'TestArtist - TestTune.mid')
+    assert.equal(mid.format, 'mid')
+    assert.equal(mid.bpm, 120)
+    assert.deepEqual(mid.meter, [4, 4])
+    assert.deepEqual(mid.melody.map((n) => n.midi), [72, 74, 76, 79])
+    assert.equal(mid.accompaniment.length, 2, 'expected 2 LH chord notes with GM drum ch 10 excluded')
+    assert.deepEqual(mid.accompaniment.map((n) => n.midi), [48, 55])
+
+    // 2. Jianpu PDF compiler (1=G, 4/4, octave dots, underlines, dashes, ties, chords, repeats, lyrics).
+    const jianpuPdf = compilePdfScore({
+      legible: true,
+      notation: 'jianpu',
+      title: '挪威的森林',
+      artist: '伍佰',
+      key: 'G',
+      meter: '4/4',
+      tempo: 76,
+      tempoUnit: 'quarter',
+      measures: [
+        { melody: '6_ 6_ 6_ 5_ 5_ 5_ 5_ 5_', accompaniment: '[6,, 3,] - [6,, 3,] -', lyrics: '讓我將妳心兒摘', startRepeat: true },
+        { melody: '3 - 3_ 2_ 1_ 2_', accompaniment: '[3,, 7,,] - [1, 5,] -', lyrics: '下是否仍完', endRepeat: true, volta: 1 },
+        { melody: '3~ 3 - 0', accompaniment: '[6,, 3,] - - -', lyrics: '美', volta: 2 },
+      ],
+    }, 'norwegian.pdf')
+    assert.equal(jianpuPdf.format, 'pdf')
+    assert.equal(jianpuPdf.bpm, 76)
+    // Repeat unfolds: bar1, bar2 (volta 1), bar1, bar3 (volta 2) -> 8 + 5 + 8 + 1 (tied 3~3) = 22 melody notes!
+    assert.equal(jianpuPdf.melody.length, 22, `expected 22 unfolded Jianpu notes, got ${jianpuPdf.melody.length}`)
+    // Key G (tonic G4 = 67): degree 6 = E5 (76), degree 5 = D5 (74), degree 3 = B4 (71).
+    assert.equal(jianpuPdf.melody[0]!.midi, 76)
+    assert.equal(jianpuPdf.melody[3]!.midi, 74)
+    assert.equal(jianpuPdf.melody[8]!.midi, 71)
+    assert.ok(jianpuPdf.accompaniment.length >= 8, 'expected LH chord tones compiled')
+    assert.ok((jianpuPdf.lyrics?.length ?? 0) >= 3, 'expected lyrics extracted from PDF measures')
+    // Tied 3~3- in bar 3 should last 3 full beats (3 * 60 / 76 = 2.368s).
+    const tiedNote = jianpuPdf.melody[jianpuPdf.melody.length - 1]!
+    assert.ok(Math.abs((tiedNote.end - tiedNote.start) - (3 * 60) / 76) < 0.02, 'expected tied Jianpu note to sum beats cleanly')
+
+    // 3. 5-line Staff PDF compiler (key of G applies F# automatically; measure accidental carries).
+    const staffPdf = compilePdfScore({
+      legible: true,
+      notation: 'staff',
+      title: 'Staff Etude',
+      artist: '',
+      key: 'G',
+      meter: '4/4',
+      tempo: 120,
+      tempoUnit: 'quarter',
+      measures: [
+        { melody: 'F4q G4q F#4q F4q', accompaniment: '[G2 B2 D3]w' },
+        { melody: 'F4h Fn4h', accompaniment: '[D2 A2]w' },
+      ],
+    }, 'etude.pdf')
+    // Bar 1: F4 -> F#4 (66) from G major key sig, G4 (67), F#4 (66), F4 carries F#4 (66); Bar 2: F4 (66), Fn4 natural (65).
+    assert.deepEqual(staffPdf.melody.map((n) => n.midi), [66, 67, 66, 66, 66, 65])
+    assert.equal(staffPdf.accompaniment.length, 5)
+  })
+
+  it('unfolds consecutive repeats and multi-bar endings in printed order, and keeps notes after a slur read as a tie', () => {
+    /** Compile C-major Jianpu bars at 60 BPM and return the scale degree and length in beats of each note. */
+    const compile = (measures: object[]) => compilePdfScore({
+      legible: true, notation: 'jianpu', title: 'T', artist: '', key: 'C', meter: '4/4', tempo: 60, tempoUnit: 'quarter', measures,
+    }).melody.map((n) => [[60, 62, 64, 65, 67].indexOf(n.midi) + 1, Math.round(n.end - n.start)])
+    /** Build a bar that repeats one degree four times so the unfolded bar order can be read back. */
+    const bar = (degree: number, marks = {}) => ({ melody: `${degree} ${degree} ${degree} ${degree}`, ...marks })
+    const order = (measures: object[]) => compile(measures).filter((_, i) => i % 4 === 0).map(([degree]) => degree)
+    assert.deepEqual(order([
+      bar(1, { startRepeat: true, endRepeat: true }), bar(2, { startRepeat: true }), bar(3, { volta: 1, endRepeat: true }), bar(4, { volta: 2 }),
+    ]), [1, 1, 2, 3, 2, 4])
+    assert.deepEqual(order([
+      bar(1, { startRepeat: true }), bar(2, { volta: 1, endRepeat: true }), bar(3, { volta: 2 }), bar(4, { volta: 2 }), bar(5),
+    ]), [1, 2, 1, 3, 4, 5])
+    assert.deepEqual(order([bar(1), bar(2, { endRepeat: true }), bar(3), bar(4, { endRepeat: true })]), [1, 2, 1, 2, 3, 4, 3, 4])
+    assert.deepEqual(compile([{ melody: '3~ 5 3 1~' }, { melody: '1 2 3 4' }]), [[3, 1], [5, 1], [3, 1], [1, 2], [2, 1], [3, 1], [4, 1]])
+  })
+
+  it('gives Cyrillic lyric lines a full phrase of notes instead of one', () => {
+    const melody = Array.from({ length: 20 }, (_, i) => ({ start: i * 0.5 + (i >= 10 ? 1.5 : 0), end: i * 0.5 + 0.45 + (i >= 10 ? 1.5 : 0), midi: 60 + (i % 5) }))
+    const { groups } = placeLyrics(melody, [{ text: 'Выходила на берег Катюша' }, { text: 'На высокий берег на крутой' }], 120, 13)
+    assert.deepEqual(groups, [[0, 9], [10, 19]])
+  })
+
+  it('decodes real 挪威的森林-伍佰.eop, preserves LH/RH transposition, places 6:31 LRC onto 3:19 score, and passes known-warp DTW', () => {
+    const eopPath = resolve('..', 'Temp', '挪威的森林-伍佰.eop')
+    if (!existsSync(eopPath)) return
+
+    const bytes = new Uint8Array(readFileSync(eopPath))
+    const parsed = readEop(bytes, '挪威的森林-伍佰.eop')
+    assert.equal(parsed.format, 'eop')
+    assert.equal(parsed.title, '挪威的森林')
+    assert.equal(parsed.artist, '伍佰')
+    assert.equal(parsed.bpm, 76)
+    assert.deepEqual(parsed.meter, [4, 4])
+    assert.equal(parsed.melody.length, 564)
+    assert.equal(parsed.accompaniment.length, 620)
+    assert.ok(Math.abs(parsed.duration - 200.12) <= 0.25, `unexpected EOP duration ${parsed.duration}`)
+
+    // Strictly monophonic RH in [62, 79] (D4..G5) and LH in [36, 64] (C2..E4).
+    for (let i = 0; i < parsed.melody.length; i++) {
+      const m = parsed.melody[i]!
+      assert.ok(m.midi >= 62 && m.midi <= 79, `RH note out of [62,79]: ${m.midi}`)
+      if (i > 0) assert.ok(parsed.melody[i - 1]!.end <= m.start + 1e-6, 'RH notes must be strictly non-overlapping')
+    }
+    for (const a of parsed.accompaniment) {
+      assert.ok(a.midi >= 36 && a.midi <= 64, `LH note out of [36,64]: ${a.midi}`)
+    }
+
+    // Score phrase segmentation preserves all 564 notes with zero clipping.
+    const phrases = scorePhrases(parsed.melody, parsed.bpm, parsed.meter, parsed.duration)
+    assert.equal(phrases.reduce((s, p) => s + p.notes.length, 0), 564)
+    const scoreSong: Song = {
+      id: 'eop-test', kind: 'score', title: parsed.title, artist: parsed.artist,
+      bpm: parsed.bpm, duration: parsed.duration, phrases, guide: parsed.melody, accompaniment: parsed.accompaniment,
+      score: { format: 'eop', name: '挪威的森林-伍佰.eop', bpm: parsed.bpm, meter: parsed.meter, key: 0, octave: 0 },
+    }
+    const baritone: VoiceProfile = { low: 48, center: 55, high: 66, steadiness: 10 }
+    const origStats = fitStats(scoreSong, baritone)!
+    assert.equal(origStats.low, 62)
+    assert.equal(origStats.high, 79)
+    // Transposing RH by -12 keeps accompaniment un-octaved while shifting isolated LH audio by +3 st cleanly.
+    const octShifted = transpose(scoreSong, -12)
+    assert.deepEqual(octShifted.accompaniment, scoreSong.accompaniment)
+    const lhSolo: Song = {
+      id: 'lh-shift', kind: 'score', title: 'LH', artist: '', bpm: 76, duration: 2.0,
+      phrases: [{ start: 0, end: 2.0, text: '', notes: [] }],
+      accompaniment: [{ start: 0.2, end: 1.4, midi: 55 }],
+    }
+    const [lhL] = playStudyStereo(lhSolo, 3, musicRate, true)
+    const lhDetected = detectMidi(lhL.subarray(Math.round(0.4 * musicRate), Math.round(0.4 * musicRate) + 4096), musicRate)
+    assert.ok(lhDetected !== null && Math.abs(lhDetected - 58) <= 0.25, `expected LH +3 st -> MIDI 58, got ${lhDetected}`)
+
+    // Place a full 3-verse + 2-chorus lyric sheet (including credits + extra studio outro lines) onto the 3:19 EOP score.
+    const lrcLines = [
+      '作词 : 伍佰', '作曲 : 伍佰',
+      '讓我將妳心兒摘下', '試著將它慢慢溶化', '看我在妳心中是否仍完美無瑕',
+      '是否依然為我絲絲牽掛', '依然愛我無法自拔', '心中是否有我未曾到過的地方啊',
+      '那裡湖面總是澄清', '那裡空氣充滿寧靜', '雪白明月照在大地', '藏著妳不願提起的回憶',
+      '妳說真心總是可以從頭', '真愛總是可以長久', '為何妳的眼神還有孤獨時的落寞',
+      '是否我只是妳一種寄託', '填滿妳感情的缺口', '心中那片森林何時能讓我停留',
+      '那裡湖面總是澄清', '那裡空氣充滿寧靜', '雪白明月照在大地', '藏著妳最深處的秘密',
+      '或許我 不該問', '讓妳平靜的心再起波瀾', '只是愛妳的心超出了界限', '我想擁有妳所有一切',
+      '應該是 我不該問', '不該讓妳再將往事重提', '只是心中枷鎖', '該如何才能解脫',
+      '讓我將妳心兒摘下', '試著將它慢慢溶化', '看我在妳心中是否仍完美無瑕',
+      '是否依然為我絲絲牽掛', '依然愛我無法自拔', '心中是否有我未曾到過的地方啊',
+      '那裡湖面總是澄清', '那裡空氣充滿寧靜', '雪白明月照在大地', '藏著妳最深處的秘密',
+      '或許我 不該問', '讓妳平靜的心再起波瀾', '只是愛妳的心超出了界限', '我想擁有妳所有一切',
+      '應該是 我不該問', '不該讓妳再將往事重提', '只是心中枷鎖', '該如何才能解脫',
+    ].map((text) => ({ text }))
+    const placed = placeLyrics(parsed.melody, lrcLines, parsed.bpm, parsed.duration)
+    assert.ok(placed.lines.length >= 38, `expected >= 38 placed lines, got ${placed.lines.length}`)
+    assert.ok(placed.coverage >= 0.85, `expected >= 85% vocal-span coverage, got ${(placed.coverage * 100).toFixed(1)}%`)
+    assert.ok(placed.lines.every((l) => l.start >= 0 && l.end! <= parsed.duration + 1e-6), 'every placed line must stay within score duration')
+    const p2 = placed.lines.find((l) => l.text === '看我在妳心中是否仍完美無瑕')
+    assert.ok(p2 && p2.words?.length === 13, `expected 13 word cues on 看我在妳心中是否仍完美無瑕, got ${p2?.words?.length}`)
+
+    // Known-warp alignment benchmark: tempo x1.17, -12 octave, 90s guitar-solo jump after Chorus 1 (around tau=133s), jitter & vibrato.
+    const rng = mulberry32(20261222)
+    const warpTempo = 1.17
+    const jumpTau = 133.2
+    const jumpLen = 90.0
+    const truthTime = (tau: number) => 2.5 + tau * warpTempo + (tau > jumpTau ? jumpLen : 0)
+    const synthPts: Point[] = []
+    const trueStarts: number[] = []
+    for (const n of parsed.melody) {
+      const jitter = (rng() - 0.5) * 0.04
+      const s = truthTime(n.start) + jitter
+      // Keep the note that spans the solo jump at its sung length.
+      const e = s + Math.max(0.06, (n.end - n.start) * warpTempo)
+      trueStarts.push(s)
+      for (let t = s; t < e; t += 0.02) {
+        if (rng() < 0.10) continue // 10% frame dropout
+        const vib = 0.22 * Math.sin(2 * Math.PI * 5.6 * t)
+        synthPts.push({ time: t, midi: n.midi - 12 + vib })
+      }
+    }
+    // Add 30% pitched electric-guitar frames inside the 90s solo jump.
+    const jumpAudioStart = truthTime(jumpTau)
+    for (let t = jumpAudioStart + 4; t < jumpAudioStart + jumpLen - 4; t += 0.06) {
+      if (rng() < 0.30) synthPts.push({ time: t, midi: 64 + Math.floor(rng() * 12) })
+    }
+    const warpedPhrases: Phrase[] = placed.lines.map((l) => ({
+      start: truthTime(l.start), end: truthTime(l.end!), text: l.text, notes: [],
+    }))
+    const totalWarpedDur = truthTime(parsed.duration) + 2
+    const aligned = alignScore(parsed, synthPts, totalWarpedDur, warpedPhrases, '挪威的森林-伍佰.eop')
+    assert.equal(aligned.scoreInfo.key, 0, `expected key shift 0, got ${aligned.scoreInfo.key}`)
+    assert.equal(aligned.scoreInfo.octave, -12, `expected octave -12, got ${aligned.scoreInfo.octave}`)
+    assert.ok(aligned.report.tempo >= 1.12 && aligned.report.tempo <= 1.22, `expected tempo ~1.17, got ${aligned.report.tempo}`)
+    const bigJumps = aligned.report.jumps.filter((j) => j.to - j.from >= 60)
+    assert.equal(bigJumps.length, 1, `expected 1 >=60s solo jump, got ${bigJumps.length}`)
+    assert.ok(Math.abs(bigJumps[0]!.from - jumpAudioStart) <= 4.0, `jump start drifted: ${bigJumps[0]!.from} vs ${jumpAudioStart}`)
+    // Verify note onset MedAE <= 35 ms across matched vocal notes.
+    const errs: number[] = []
+    for (const g of aligned.guide) {
+      let best = Infinity
+      for (const ts of trueStarts) {
+        const d = Math.abs(g.start - ts)
+        if (d < best) best = d
+      }
+      if (best < 0.5) errs.push(best)
+    }
+    errs.sort((a, b) => a - b)
+    const medErrMs = (errs[errs.length >> 1] ?? 1) * 1000
+    assert.ok(medErrMs <= 35, `expected aligned onset MedAE <= 35 ms, got ${medErrMs.toFixed(1)} ms`)
+  })
+
+  it('reuses score sections when the recording repeats them, with or without lyrics, and refuses unrelated singing', () => {
+    const eopPath = resolve('..', 'Temp', '挪威的森林-伍佰.eop')
+    if (!existsSync(eopPath)) return
+    const parsed = readEop(new Uint8Array(readFileSync(eopPath)), '挪威的森林-伍佰.eop')
+    // The studio recording's form: verses and chorus, solo, second verse again, then the last chorus twice.
+    const route = [
+      { from: 30.4, to: 132.6, at: 35 }, { from: 69.7, to: 108.5, at: 184 },
+      { from: 173.3, to: 197.3, at: 238 }, { from: 173.3, to: 197.3, at: 267 },
+    ]
+    const tempo = 1.11
+    const duration = 330
+    const rng = mulberry32(7)
+    const sung: Note[] = []
+    for (const { from, to, at } of route) {
+      for (const n of parsed.melody) {
+        if (n.start < from || n.start >= to) continue
+        const start = at + (n.start - from) * tempo
+        sung.push({ start, end: start + (n.end - n.start) * tempo, midi: n.midi - 12 })
+      }
+    }
+    const points: Point[] = []
+    for (const n of sung) {
+      for (let t = n.start; t < n.end; t += 0.02) {
+        if (rng() >= 0.35) points.push({ time: t, midi: n.midi + 0.22 * Math.sin(2 * Math.PI * 5.6 * t) })
+      }
+    }
+    const lines: Phrase[] = route.flatMap(({ from, to, at }) => Array.from({ length: Math.floor((to - from) / 6) }, (_, i) => (
+      { start: at + i * 6 * tempo, end: at + (i + 1) * 6 * tempo, text: '讓我將妳心兒摘下', notes: [] })))
+    for (const phrases of [lines, []]) {
+      const { guide, accompaniment, report } = alignScore(parsed, points, duration, phrases, 'x.eop')
+      const errors = sung.map((n) => Math.min(...guide.filter((g) => g.midi === n.midi).map((g) => Math.abs(g.start - n.start)))).sort((a, b) => a - b)
+      assert.ok(errors[errors.length >> 1]! <= 0.035, `expected median onset error <= 35 ms, got ${errors[errors.length >> 1]}`)
+      assert.ok(errors[Math.floor(errors.length * 0.95)]! <= 0.2, `expected 95% of sung notes within 0.2 s, got ${errors[Math.floor(errors.length * 0.95)]}`)
+      assert.equal(report.jumps.length, 2, 'the solo and the break before the last choruses should be skipped')
+      assert.ok(guide.every((n) => (n.end <= 152 || n.start >= 183) && (n.end <= 229 || n.start >= 237)), 'the breaks should have no guide notes')
+      assert.ok(accompaniment.some((n) => n.start > 270), 'the last chorus should keep its piano part')
+      for (let i = 1; i < guide.length; i++) assert.ok(guide[i]!.start >= guide[i - 1]!.end - 1e-6)
+    }
+    assert.equal(alignScore(parsed, points, duration, lines, 'x.eop').report.lines.matched, lines.length)
+
+    const unrelated: Point[] = []
+    let midi = 58
+    for (let t = 5; t < 65; t += 0.02) {
+      if (Math.floor(t / 0.4) !== Math.floor((t - 0.02) / 0.4)) midi = 50 + Math.floor(rng() * 18)
+      unrelated.push({ time: t, midi })
+    }
+    assert.throws(() => alignScore(parsed, unrelated, 70, [], 'x.eop'), /same song/)
+  })
+
+  it('aligns real 挪威的森林-伍佰.eop onto real studio MP3 HT-Demucs vocal stem with superior pitch accuracy', async () => {
+    const eopPath = resolve('..', 'Temp', '挪威的森林-伍佰.eop')
+    const mp3 = 'C:\\Projects\\DailyUse\\Temp\\伍佰 & China Blue - 挪威的森林.mp3'
+    const ffmpeg = join(homedir(), 'miniconda3/envs/MyConda/Library/bin/ffmpeg.exe')
+    const modelPath = resolve('models', 'htdemucs.onnx')
+    if (!existsSync(eopPath) || !existsSync(mp3) || !existsSync(ffmpeg) || !existsSync(modelPath)) return
+
+    const parsed = readEop(new Uint8Array(readFileSync(eopPath)), '挪威的森林-伍佰.eop')
+    // Slice Verse 1 + Pre-Chorus 1 (28s..88s = 60s of real studio audio) and compare aligned score vs vocal stem.
+    const raw44 = execFileSync(ffmpeg, ['-v', 'error', '-ss', '28', '-t', '60', '-i', mp3, '-ac', '2', '-ar', '44100', '-f', 'f32le', 'pipe:1'], { maxBuffer: 80 * 1024 * 1024 })
+    const inter = new Float32Array(raw44.buffer, raw44.byteOffset, raw44.byteLength >> 2)
+    const frames44 = inter.length >> 1
+    const sess = await ort.InferenceSession.create(modelPath, { executionProviders: ['cpu'], intraOpNumThreads: 4, interOpNumThreads: 1 })
+    try {
+      const left = Float32Array.from({ length: frames44 }, (_, i) => inter[i * 2]!)
+      const right = Float32Array.from({ length: frames44 }, (_, i) => inter[i * 2 + 1]!)
+      const stemsOut: BackingStemsOut = { vocals: [new Float32Array(frames44), new Float32Array(frames44)] }
+      await splitBacking([left, right], async (block) => {
+        const out = await sess.run({ mix: new ort.Tensor('float32', block, [1, 2, blockSize]) })
+        const stems = out.stems!.data as Float32Array
+        const acc = accompaniment(stems), voc = vocalStem(stems)
+        const packed = new Float32Array(acc.length + voc.length)
+        packed.set(acc, 0); packed.set(voc, acc.length)
+        return packed
+      }, () => {}, undefined, stemsOut)
+      const vocL = stemsOut.vocals![0], vocR = stemsOut.vocals![1]
+      const voc16 = new Float32Array(Math.floor((frames44 * 16000) / 44100))
+      for (let i = 0; i < voc16.length; i++) {
+        const idx = Math.floor((i * 44100) / 16000)
+        voc16[i] = 0.5 * ((vocL[idx] ?? 0) + (vocR[idx] ?? 0))
+      }
+      const vocalPts = track(voc16, 16000)
+      const mp3Phrases: Phrase[] = [
+        { start: 6.72, end: 14.13, text: '讓我將妳心兒摘下 試著將它慢慢溶化', notes: [] },
+        { start: 14.13, end: 21.50, text: '看我在妳心中是否仍完美無瑕', notes: [] },
+        { start: 21.50, end: 29.00, text: '是否依然為我絲絲牽掛 依然愛我無法自拔', notes: [] },
+        { start: 29.00, end: 36.20, text: '心中是否有我未曾到過的地方啊', notes: [] },
+        { start: 36.20, end: 43.50, text: '那裡湖面總是澄清 那裡空氣充滿寧靜', notes: [] },
+        { start: 43.50, end: 52.00, text: '雪白明月照在大地 藏著妳不願提起的回憶', notes: [] },
+      ]
+      const aligned = alignScore(parsed, vocalPts, 60, mp3Phrases, '挪威的森林-伍佰.eop')
+      assert.equal(aligned.scoreInfo.key, 0, `expected k=0 on real MP3, got ${aligned.scoreInfo.key}`)
+      assert.equal(aligned.scoreInfo.octave, -12, `expected octave=-12 on real MP3, got ${aligned.scoreInfo.octave}`)
+      assert.ok(aligned.report.tempo >= 1.04 && aligned.report.tempo <= 1.25, `expected tempo ratio in [1.04,1.25], got ${aligned.report.tempo}`)
+      assert.ok(aligned.report.pitchAgreement >= 0.78, `expected >= 78% vocal pitch agreement, got ${(aligned.report.pitchAgreement * 100).toFixed(1)}%`)
+      const firstNote = aligned.phrases[0]!.notes[0]
+      assert.ok(firstNote && Math.abs(firstNote.start - 6.72) <= 0.65, `expected Verse 1 start near 6.72s (34.72s in full song), got ${firstNote?.start}`)
     } finally {
       await sess.release()
     }

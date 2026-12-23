@@ -3,7 +3,7 @@ import { Headphones, Minus, Piano, Plus, Square } from 'lucide-react'
 import { midiToName } from './analysis'
 import { listen } from './audio'
 import { musicRate } from './backing'
-import { playStudy, pianoCue, voiceWarmup, warmup } from './demo'
+import { playStudyStereo, pianoCueStereo, voiceWarmup, warmup } from './demo'
 import { bestOctave, fitStats, recommendKey, transpose } from './fit'
 import { sampleRate } from './lesson'
 import type { Song, Stereo, VoiceSettings } from './types'
@@ -68,7 +68,7 @@ function renderStereo(channels:Stereo, semitones:number, done:(result:RenderedSt
 /** Prepare the playback reference, preferring 44.1 kHz stereo for uploaded files and falling back to 16 kHz mono. */
 export function useReference(song:Song, raw:Float32Array|undefined, stereo:Stereo|undefined, shift:number) {
   const [render,setRender] = useState<{shift:number; audio?:Float32Array|Stereo; error?:string}>()
-  const study = useMemo(()=>song.kind==='demo' && (shift || song.id===warmup.id || song.phrases[0]?.notes[0]?.midi!==60) ? playStudy(song,shift) : undefined,[song,shift])
+  const study = useMemo(()=>(song.kind==='demo' || song.kind==='score') ? playStudyStereo(song,shift) : undefined,[song,shift])
   const file = song.kind==='file' && shift!==0
   useEffect(()=>{
     setRender(undefined)
@@ -99,6 +99,10 @@ export function PracticeKey({song,raw,stereo,first,voice,override,apply,setup}: 
   const base = profile && fitStats(song,profile)
   const mapped = song.phrases.some(p=>p.notes.length)
   const preview = shifted.phrases[first].notes.length ? shifted.phrases[first] : shifted.phrases.find(p=>p.notes.length)
+  const topMidi = useMemo(()=>{
+    const ms=shifted.phrases.flatMap(p=>p.notes.map(n=>n.midi)).filter(Number.isFinite)
+    return ms.length ? Math.max(...ms) : undefined
+  },[shifted])
   const disabled = !mapped && song.kind==='youtube'
 
   /** Play a rendered preview at normal speed, reporting audio errors inside this dialog. */
@@ -134,9 +138,13 @@ export function PracticeKey({song,raw,stereo,first,voice,override,apply,setup}: 
       })
       return
     }
+    if (song.kind==='file' && !song.score && topMidi!==undefined) {
+      play(pianoCueStereo([{start:0,end:1.05,midi:topMidi}],1.35))
+      return
+    }
     const notes=phrase.notes.filter(n=>n.start<start+duration)
       .map(n=>({...n,start:n.start-start,end:Math.min(duration,n.end-start)}))
-    play(pianoCue(notes,duration))
+    play(pianoCueStereo(notes,duration))
   }
 
   /** Stop any old preview before selecting a new semitone offset or automatic key. */
@@ -174,8 +182,8 @@ export function PracticeKey({song,raw,stereo,first,voice,override,apply,setup}: 
       </div>
       <div className="segments wide">
         <button aria-pressed={choice===0 || (!autoFit && choice===undefined)} onClick={()=>select(0)}>Original key</button>
-        <button aria-pressed={autoFit ? choice===undefined : choice===suggestion.shift && choice!==0}
-          onClick={()=>select(autoFit?undefined:suggestion.shift)}>{autoFit?'Follow my voice':'Suggested'} · {suggestion.drill?'Warm-up':keyLabel(suggestion.shift,suggestion.octave)}</button>
+        {(autoFit || suggestion.shift!==0) && <button aria-pressed={autoFit ? choice===undefined : choice===suggestion.shift}
+          onClick={()=>select(autoFit?undefined:suggestion.shift)}>{autoFit?'Follow my voice':'Suggested'} · {suggestion.drill?'Warm-up':keyLabel(suggestion.shift,suggestion.octave)}</button>}
       </div>
     </> : <div className="row spread">
       <button className="text" disabled={disabled} onClick={()=>select()}>Original key</button>
@@ -187,7 +195,9 @@ export function PracticeKey({song,raw,stereo,first,voice,override,apply,setup}: 
     <div className="row spread">
       {playing ? <button className="text" onClick={()=>select(choice)}><Square/>Stop preview</button> : <>
         {(stereo || raw) && song.kind==='file' && <button className="text" onClick={()=>hear(true)}><Headphones/>Hear track</button>}
-        {preview && <button className="text" onClick={()=>hear(false)}><Piano/>Preview melody</button>}
+        {song.kind==='file' && !song.score
+          ? (topMidi!==undefined && <button className="text" onClick={()=>hear(false)}><Piano/>Hear top note</button>)
+          : (preview && <button className="text" onClick={()=>hear(false)}><Piano/>Preview melody</button>)}
       </>}
       <button className="primary push" disabled={disabled} onClick={()=>apply(choice)}>Apply key</button>
     </div>

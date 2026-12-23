@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { FileAudio, Link, LoaderCircle, Upload, X } from 'lucide-react'
+import { FileAudio, Link, LoaderCircle, Piano, Square, Trash2, Upload, X } from 'lucide-react'
 import { align, asLrc, clock, media, sampleRate, wav, youtubeId } from './lesson'
 import type { Entry } from './lesson'
-import type { Lesson, LyricHit, LyricInfo, Song, Stereo } from './types'
+import type { Lesson, LyricHit, LyricInfo, ParsedScore, Point, Song, Stereo } from './types'
 import { inferSong } from './lyricMatch'
 import { fileInfo, lookup } from './songInfo'
-import { autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, verifiedAutoOffset, withGuide } from './lyrics'
+import { applyScore, autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, verifiedAutoOffset, withGuide } from './lyrics'
 import type { Settings } from './bridge'
 import { Video } from './Video'
 import { decode, listen, scan } from './audio'
-import { midiToName } from './analysis'
-import { pianoCue } from './demo'
+import { highPass2, midiToName } from './analysis'
+import { pianoCueStereo, playStudyStereo } from './demo'
+import { alignScore, isScoreFileName, placeLyrics, readEop, readMidi, scorePhrases } from './score'
 
 /** Remove the Electron IPC wrapper from errors shown in a lesson. */
 export function message(error: unknown) {
@@ -62,12 +63,24 @@ export function SongFields({title,artist,setTitle,setArtist}:{
   </div>
 }
 
-/** Import a recording or public video, keeping manually supplied and embedded lyrics ahead of lookup. */
-export function ImportSong({config,add}: {
+/** Read a chosen score file, offline for .eop and .mid or through Gemini for .pdf. */
+async function readScoreFile(file:File):Promise<ParsedScore> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const kind = isScoreFileName(file.name)
+  if (!kind) throw new Error('Choose an .eop, .mid, .midi, or .pdf sheet music file.')
+  return kind === 'pdf' ? window.studio.readScore({ bytes, name: file.name }) :
+    kind === 'eop' ? readEop(bytes, file.name) : readMidi(bytes, file.name)
+}
+
+/** Import a recording, sheet music score (.eop, .mid, .pdf), or public video into the studio library. */
+export function ImportSong({config,add,openSettings}: {
   config:Settings; add:(entry:Entry,pcm?:Float32Array,notice?:string,choose?:boolean,stereo?:Stereo)=>void
+  openSettings?:()=>void
 }) {
   const [local,setLocal] = useState(true)
   const [file,setFile] = useState<File>()
+  const [parsedScore,setParsedScore] = useState<ParsedScore>()
+  const [sheet,setSheet] = useState<File>()
   const [link,setLink] = useState('')
   const [info,setInfo] = useState({duration:0,title:'',artist:''})
   const [tags,setTags] = useState<Awaited<ReturnType<typeof fileInfo>>>()
@@ -84,18 +97,29 @@ export function ImportSong({config,add}: {
   const [error,setError] = useState('')
   const id = youtubeId(link)
   const active = useRef(true)
-  const reading=local && file && !tags
-  const suggested=local ? tags ?? inferSong(file?.name??'') : inferSong(info.title,info.artist)
+  const scoreKind = local && file ? isScoreFileName(file.name) : null
+  const sheetKind = local && file && !scoreKind && sheet ? isScoreFileName(sheet.name) : null
+  const isPdfBlocked = (scoreKind === 'pdf' || sheetKind === 'pdf') && !config.enabled
+  const reading = local && file && (scoreKind ? (scoreKind !== 'pdf' && !parsedScore && !error) : !tags)
+  const suggested = local
+    ? (parsedScore ? { title: parsedScore.title, artist: parsedScore.artist } : tags ?? inferSong(file?.name ?? ''))
+    : inferSong(info.title, info.artist)
   const title=titleEdit??suggested.title
   const artist=artistEdit??suggested.artist
-  const supplied=lyrics.trim() || (local && tags?.lyrics) || ''
+  const supplied=lyrics.trim() || (local && !scoreKind && tags?.lyrics) || ''
   useEffect(()=>()=>{active.current=false},[])
   useEffect(()=>{
-    if (!file) return
+    if (!file || !local) return
     let ignore=false
+    const kind = isScoreFileName(file.name)
+    if (kind === 'eop' || kind === 'mid') {
+      void readScoreFile(file).then(score => { if (!ignore) setParsedScore(score) }).catch(e => { if (!ignore) setError(message(e)) })
+      return () => { ignore = true }
+    }
+    if (kind === 'pdf') return
     void fileInfo(file).then(data=>{if (!ignore) setTags(data)})
     return ()=>{ignore=true}
-  },[file])
+  },[file,local])
   useEffect(()=>{
     if(!id || local || info.title) return
     let ignore=false
@@ -107,20 +131,77 @@ export function ImportSong({config,add}: {
   },[local,id,!!info.title])
   /** Reset metadata overrides when switching media. */
   function reset() {
-    setTitle(undefined);setArtist(undefined);setError('');setBlocked(false);setVersions([]);setVersion(undefined)
+    setTitle(undefined);setArtist(undefined);setError('');setBlocked(false);setVersions([]);setVersion(undefined);setParsedScore(undefined)
   }
-  /** Start local tag reading for the new file, discarding the previous file's metadata. */
+  /** Start local tag or score reading for the new file, discarding the previous file's metadata. */
   function select(next?:File) {
     if (next===file || busy) return
-    reset();setTags(undefined);setFile(next)
+    reset();setTags(undefined);setSheet(undefined);setFile(next)
   }
   /** Make one lesson, consulting the catalog only on explicit import with lookup enabled. */
   async function prepare() {
-    setBusy('Reading reference…')
+    setBusy(scoreKind === 'pdf' ? 'Reading PDF sheet music with Gemini…' : 'Reading reference…')
     setError('')
     try {
+      if (scoreKind && file) {
+        if (scoreKind === 'pdf' && !config.enabled) {
+          throw new Error('Reading PDF sheet music needs Gemini. Enable Gemini in Settings, or import an .eop / .mid score file offline.')
+        }
+        const parsed = parsedScore ?? await readScoreFile(file)
+        if (!active.current) return
+        const name = titleEdit?.trim() || parsed.title || 'Untitled Score'
+        const singer = (artistEdit ?? parsed.artist ?? '').trim()
+        const basePhrases = scorePhrases(parsed.melody, parsed.bpm, parsed.meter, parsed.duration)
+        const song: Song = {
+          id: crypto.randomUUID(), kind: 'score', title: name, artist: singer,
+          bpm: parsed.bpm, duration: parsed.duration, phrases: basePhrases,
+          guide: parsed.melody, accompaniment: parsed.accompaniment,
+          score: { format: parsed.format, name: file.name, bpm: parsed.bpm, meter: parsed.meter, key: 0, octave: 0 },
+        }
+        let source: LyricInfo | undefined
+        let notice = parsed.flaggedMeasures ? `${parsed.flaggedMeasures} PDF measure${parsed.flaggedMeasures === 1 ? '' : 's'} had unusual rhythm — check the guide bars.` : ''
+        let choose = false
+        if (supplied) {
+          song.phrases = align(song, supplied)
+          source = { source: 'Manual', timing: timing(song.phrases, isTimed(supplied) || song.phrases.some(p => p.words?.length)) }
+        } else if (parsed.lyrics?.length) {
+          const placed = placeLyrics(parsed.melody, parsed.lyrics.map(text => ({ text })), parsed.bpm, parsed.duration)
+          if (placed.lines.length) {
+            song.phrases = mapLines(song, placed.lines)
+            source = { source: 'Manual', timing: timing(song.phrases, true) }
+          }
+        } else if (auto && name.trim()) {
+          setBusy('Finding lyrics for sheet music…')
+          try {
+            const { matches } = await lookup({ title: name, artist: singer, duration: 0 })
+            if (!active.current) return
+            let best: { hit: LyricHit; placed: ReturnType<typeof placeLyrics> } | undefined
+            for (const hit of matches.slice(0, 5)) {
+              const rawLines = hit.lines?.length ? hit.lines :
+                isTimed(hit.lyrics) ? readLrc(hit.lyrics, 86400) :
+                hit.lyrics.split(/\r\n?|\n/).map(l => l.trim()).filter(Boolean).map(text => ({ text }))
+              const placed = placeLyrics(parsed.melody, rawLines, parsed.bpm, parsed.duration)
+              if (placed.lines.length && (!best || placed.coverage > best.placed.coverage)) best = { hit, placed }
+            }
+            if (best && best.placed.coverage >= 0.72) {
+              song.phrases = mapLines(song, best.placed.lines)
+              source = { source: 'LRCLIB', timing: timing(song.phrases, true) }
+            } else if (matches.length) {
+              choose = true
+              notice = 'Choose a lyric sheet to place onto this score.'
+            }
+          } catch (e) { notice = message(e) + ' Use Find lyrics to retry.' }
+          if (!active.current) return
+        }
+        const mapped = withGuide({ ...song, phrases: basePhrases }, song.phrases)
+        if (active.current) add({ song: mapped, lyrics: source, history: [], method: 'score' }, undefined, notice, choose)
+        return
+      }
       const audio = local && file ? await decode(file) : undefined
       const pcm = audio?.pcm
+      if (!active.current) return
+      if (sheetKind === 'pdf') setBusy('Reading PDF sheet music with Gemini…')
+      const score = pcm && sheet ? await readScoreFile(sheet) : undefined
       if (!active.current) return
       let match=(!local && auto && !supplied && !ai) ? version : undefined
       let duration = pcm ? pcm.length / sampleRate : match?.duration??manualDuration??info.duration
@@ -201,9 +282,11 @@ export function ImportSong({config,add}: {
         await media(song.id,audio.pcm)
         try { await media(song.id+':stereo',audio.stereo) }
         catch { notice='Only mono audio could be saved. Karaoke can still use this copy.' }
+        if (score) await media(song.id+':score',score)
       }
       const mapped=withGuide({...song,phrases:lesson.phrases},song.phrases)
-      if (active.current) add({song:mapped,lyrics:source,history:[],method:mappedByAI?'gemini':pcm?'estimated':'manual'}, pcm, notice, choose, audio?.channels)
+      if (active.current) add({song:mapped,lyrics:source,history:[],method:mappedByAI?'gemini':pcm?'estimated':'manual',
+        ...(score ? {pendingScore:sheet!.name} : {})}, pcm, notice, choose, audio?.channels)
     } catch(e) {
       setError(message(e)+(ai?' You can turn off Gemini below and retry.':''))
       setBusy('')
@@ -212,13 +295,15 @@ export function ImportSong({config,add}: {
   return <div className="form import-form">
     <fieldset disabled={!!busy}>
       <div className="segments wide">
-        <button aria-pressed={local} onClick={()=>{setLocal(true);reset()}}><FileAudio/> Audio or video</button>
+        <button aria-pressed={local} onClick={()=>{if (!local) {setLocal(true);reset()}}}><FileAudio/> Audio or video</button>
         <button aria-pressed={!local} onClick={()=>{setLocal(false);reset()}}><Link/> YouTube</button>
       </div>
       {local ? <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();select(e.dataTransfer.files[0])}}>
         <Upload size={24}/><b>{file?.name || 'Choose a file or drop it here'}</b>
-        <small>{reading?'Reading song tags…':'MP3, MP4, M4A or WAV'}</small>
-        <input type="file" aria-label="Choose song" accept=".mp3,.mp4,.wav,.m4a" onChange={e=>select(e.target.files?.[0])}/>
+        <small>{reading?'Reading file…':parsedScore
+          ? `${parsedScore.melody.length} melody · ${parsedScore.accompaniment.length} accompaniment · ${clock(parsedScore.duration)} · ${parsedScore.bpm} BPM`
+          : 'MP3, MP4, M4A, WAV or sheet music (.eop, .mid, .pdf)'}</small>
+        <input type="file" aria-label="Choose song" accept=".mp3,.mp4,.wav,.m4a,.eop,.mid,.midi,.pdf" onChange={e=>select(e.target.files?.[0])}/>
       </label> : <>
         <input type="url" aria-label="YouTube URL" placeholder="Paste a public YouTube link" value={link}
           onChange={e=>{setLink(e.target.value);setInfo({duration:0,title:'',artist:''});setDuration(undefined);reset()}}/>
@@ -244,6 +329,15 @@ export function ImportSong({config,add}: {
         </select>
         <small>YouTube did not report a duration. This lesson will use the selected recording’s length.</small>
       </label>}
+      {local && file && !scoreKind && <div className="field">Sheet music · optional
+        <div className="row spread">
+          <label className="text pick-file"><Piano/>{sheet?.name || 'Add .eop, .mid or .pdf'}
+            <input type="file" aria-label="Add sheet music" accept=".eop,.mid,.midi,.pdf" onChange={e=>{const next=e.target.files?.[0];if (next) setSheet(next);e.target.value=''}}/>
+          </label>
+          {sheet && <button type="button" className="icon" aria-label="Clear sheet music" onClick={()=>setSheet(undefined)}><X/></button>}
+        </div>
+        <small>Gives exact notes and a piano guide. It is matched to the singer after the vocals are separated.</small>
+      </div>}
       <div className="field">
         <label className="row spread">Find timed lyrics automatically<input type="checkbox" role="switch"
           checked={auto} onChange={e=>{setAuto(e.target.checked);localStorage.setItem('findLyrics',e.target.checked?'on':'off')}}/></label>
@@ -253,14 +347,18 @@ export function ImportSong({config,add}: {
       <label className="field">Lyrics · optional
         <textarea rows={2} value={lyrics} onChange={e=>setLyrics(e.target.value)} placeholder="Paste lyrics or [00:00.00] timed lines to use your own"/>
       </label>
-      <div className="field">
+      {(scoreKind === 'pdf' || sheetKind === 'pdf') && config.enabled && <small>The PDF is sent to Google Gemini to read the printed notes and lyrics.</small>}
+      {isPdfBlocked && <div role="alert" className="error">Reading PDF sheet music needs Gemini. Enable Gemini in Settings, or import an .eop / .mid score file offline.
+        {openSettings && <> <button type="button" className="text" onClick={openSettings}>Open Settings</button></>}
+      </div>}
+      {!scoreKind && <div className="field">
         <label className="row spread">Map vocals and lyrics with Gemini<input type="checkbox" role="switch" disabled={!config.enabled} checked={ai} onChange={e=>setAI(e.target.checked)}/></label>
         <small>{ai?'Sends this reference and lyrics to Google for melody and timing estimates.':
           local?'Local pitch detection works best with a clear solo voice.':'Use the video and timed lyrics. Enable Gemini in Settings to estimate melody and score pitch.'}</small>
-      </div>
+      </div>}
     </fieldset>
     {error && <p role="alert" className="error">{error}</p>}
-    <button className="primary wide" disabled={!!busy || !!reading || (local ? !file : !id)} onClick={prepare}>{busy && <LoaderCircle className="spin"/>}{busy || 'Create lesson'}</button>
+    <button className="primary wide" disabled={!!busy || !!reading || isPdfBlocked || (local ? !file : !id)} onClick={prepare}>{busy && <LoaderCircle className="spin"/>}{busy || 'Create lesson'}</button>
   </div>
 }
 
@@ -276,12 +374,12 @@ export function EditLyrics({song,pcm,save}: {song:Song; pcm?:Float32Array; save:
   const stop = useRef<(()=>void) | undefined>(undefined)
   useEffect(()=>()=>stop.current?.(),[])
   const phrase = phrases[line]
-  /** Audition the edited notes in isolation before saving any changes. */
+  /** Audition the edited notes in isolation on sampled 44.1 kHz grand piano before saving any changes. */
   function preview() {
     if (playing) {stop.current?.();setPlaying(false);return}
     const duration=phrase.end-phrase.start
     const notes=phrase.notes.map(n=>({...n,start:n.start-phrase.start,end:n.end-phrase.start}))
-    const pcm=pianoCue(notes,duration)
+    const pcm=pianoCueStereo(notes,duration)
     setPlaying(true)
     stop.current=listen(pcm,0,duration,1,()=>{},()=>setPlaying(false))
   }
@@ -324,6 +422,110 @@ export function EditLyrics({song,pcm,save}: {song:Song; pcm?:Float32Array; save:
     </details>}
     {error && <p className="error">{error}</p>}
     <button className="primary" onClick={submit}>Save changes</button>
+  </div>
+}
+
+/** Attach a sheet-music score (.eop, .mid, .pdf) to an uploaded audio song and align it to the recording. */
+export function SheetMusicDialog({entry,pcm,vocal,config,apply,removeScore,openSettings}:{
+  entry:Entry; pcm?:Float32Array; vocal?:Float32Array; config:Settings
+  apply:(next:Entry, parsed:ParsedScore)=>void; removeScore:()=>void; openSettings:()=>void
+}) {
+  const [file,setFile] = useState<File>()
+  const [parsed,setParsed] = useState<ParsedScore>()
+  const [aligned,setAligned] = useState<ReturnType<typeof alignScore>>()
+  const [busy,setBusy] = useState('')
+  const [error,setError] = useState('')
+  const [playing,setPlaying] = useState(false)
+  const stop = useRef<(()=>void)|undefined>(undefined)
+  const live = useRef(true)
+  useEffect(()=>()=>{live.current=false;stop.current?.()},[])
+
+  const scoreKind = file ? isScoreFileName(file.name) : null
+  const pdfBlocked = scoreKind === 'pdf' && !config.enabled
+
+  /** Parse the chosen sheet-music file and align its melody onto the song's vocal pitch contour. */
+  async function loadScore(next?:File) {
+    if (!next || busy) return
+    stop.current?.(); setPlaying(false)
+    setFile(next); setParsed(undefined); setAligned(undefined); setError('')
+    const kind = isScoreFileName(next.name)
+    if (!kind) { setError('Choose an .eop, .mid, .midi, or .pdf sheet music file.'); return }
+    if (kind === 'pdf' && !config.enabled) return
+    const audioSource = vocal ?? pcm
+    if (!audioSource) { setError('Audio reference is not loaded yet.'); return }
+    setBusy(kind === 'pdf' ? 'Reading PDF sheet music with Gemini…' : 'Aligning sheet music to your recording…')
+    try {
+      const score = await readScoreFile(next)
+      if (!live.current) return
+      setBusy('Aligning sheet music to your recording…')
+      const cleanAudio = vocal ? audioSource : highPass2(audioSource, sampleRate, 145)
+      const points = await scan<Point[]>(cleanAudio)
+      if (!live.current) return
+      try {
+        setAligned(alignScore(score, points, entry.song.duration, entry.song.phrases, next.name))
+        setParsed(score)
+      } catch(e) {
+        setError(message(e) + (vocal ? '' : ' The vocals are not separated yet, so try again when the backing is ready.'))
+      }
+    } catch(e) {
+      if (live.current) setError(message(e))
+    } finally {
+      if (live.current) setBusy('')
+    }
+  }
+
+  /** Audition the first aligned phrase on the real sampled grand piano before applying. */
+  function preview() {
+    if (playing) { stop.current?.(); setPlaying(false); return }
+    if (!aligned) return
+    const p = aligned.phrases.find(x => x.notes.length)
+    if (!p) return
+    const dur = Math.min(10, Math.max(1, p.end - p.start))
+    const previewSong: Song = {
+      ...entry.song, bpm: aligned.bpm, duration: dur,
+      phrases: [{ ...p, start: 0, end: dur, notes: p.notes.filter(n => n.start < p.start + dur).map(n => ({ ...n, start: Math.max(0, n.start - p.start), end: Math.min(dur, n.end - p.start) })) }],
+      accompaniment: aligned.accompaniment.filter(n => n.end > p.start && n.start < p.start + dur).map(n => ({ ...n, start: Math.max(0, n.start - p.start), end: Math.min(dur, n.end - p.start) })),
+      guide: undefined, score: aligned.scoreInfo,
+    }
+    setPlaying(true)
+    stop.current = listen(playStudyStereo(previewSong, 0), 0, dur, 1, () => {}, () => setPlaying(false))
+  }
+
+  /** Commit the aligned sheet-music melody and accompaniment onto this library song. */
+  function commit() {
+    if (!aligned || !parsed) return
+    stop.current?.(); setPlaying(false)
+    apply(applyScore(entry, aligned), parsed)
+  }
+
+  return <div className="form">
+    {entry.pendingScore && <p role="status">{entry.pendingScore} will be matched when the vocals are ready.</p>}
+    <p>Attach an Everyone Piano (<code>.eop</code>), MIDI (<code>.mid</code>), or sheet music PDF (<code>.pdf</code>) to replace audio pitch guesses with exact sheet-music guide notes and unlock the sampled grand piano for this song.</p>
+    <label className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();void loadScore(e.dataTransfer.files[0])}}>
+      <Upload size={24}/><b>{file?.name || entry.song.score?.name || 'Choose a sheet music file or drop it here'}</b>
+      <small>{busy || 'Everyone Piano (.eop), MIDI (.mid), or PDF (.pdf)'}</small>
+      <input type="file" aria-label="Choose sheet music" accept=".eop,.mid,.midi,.pdf" disabled={!!busy} onChange={e=>{void loadScore(e.target.files?.[0]);e.target.value=''}}/>
+    </label>
+    {pdfBlocked && <div role="alert" className="error">Reading PDF sheet music needs Gemini. Enable Gemini in Settings, or import an .eop / .mid score file offline.{' '}
+      <button type="button" className="text" onClick={openSettings}>Open Settings</button>
+    </div>}
+    {busy && <p role="status" className="row"><LoaderCircle className="spin"/>{busy}</p>}
+    {aligned && parsed && <div className="lyric-preview">
+      <b>Aligned {aligned.guide.length} melody notes · ~{aligned.bpm} BPM · {Math.round(aligned.report.pitchAgreement * 100)}% pitch match</b>
+      <small>{aligned.report.mode === 'lyrics' ? `Matched ${aligned.report.lines.matched} of ${aligned.report.lines.total} lyric lines` : 'Aligned directly to vocal contour'}
+        {aligned.report.jumps.length ? ` · ${aligned.report.jumps.length} instrumental section${aligned.report.jumps.length === 1 ? '' : 's'} skipped` : ''}
+        {!vocal ? ' · The vocals are not separated yet, so timing may be off. Try again when the backing is ready.' : ''}
+        {aligned.scoreInfo.octave ? ` · Melody shifted ${aligned.scoreInfo.octave > 0 ? '+' : ''}${aligned.scoreInfo.octave / 12} oct to match singer` : ''}
+      </small>
+      <div className="row" style={{marginTop:8}}>
+        <button type="button" className="text" onClick={preview}>{playing ? <><Square fill="currentColor"/>Stop preview</> : <><Piano/>Preview aligned piano</>}</button>
+      </div>
+    </div>}
+    {error && <p role="alert" className="error">{error}</p>}
+    <div className="row spread">
+      {(entry.method === 'score' || entry.pendingScore) && <button type="button" className="text" disabled={!!busy} onClick={removeScore}><Trash2/>Remove sheet music</button>}
+      <button className="primary push" disabled={!!busy || !aligned} onClick={commit}>Apply sheet music</button>
+    </div>
   </div>
 }
 

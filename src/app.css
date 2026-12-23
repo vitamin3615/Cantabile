@@ -61,7 +61,9 @@ nav button[aria-current] svg {color:var(--coral)}
 .art.demo {background:url('/dusk.svg') 100% center/240% 100%}
 .art.youtube {background:linear-gradient(134deg,#702f54,#fc8473)}
 .art.warmup {background:linear-gradient(140deg,#584190,#9980cd)}
-.meta {font-size:14px;color:var(--muted);font-weight:475}
+.art.score {background:linear-gradient(136deg,#2c446c,#7d6bb3)}
+.meta {font-size:14px;color:var(--muted);font-weight:475;display:flex;align-items:center;flex-wrap:wrap}
+.meta .text {font-size:13px;padding:0;margin-left:10px}
 .meta i {display:inline-block;background:#a5a0ad;width:3px;height:3px;margin:0 11px 4px;border-radius:100%}
 .segments {padding:5px;display:flex;flex:none;background:#eeeceb;border-radius:13px;gap:3px}
 .segments button {font-weight:550;flex:1 1 0;padding:10px 19px;white-space:nowrap;color:#736d7c;border-radius:9px;font-size:14px}
@@ -139,6 +141,9 @@ input[type=number]:not([type=range]) {width:134px}
 textarea {resize:vertical;line-height:1.5}
 .drop {position:relative;border:1px dashed #b8b1c8;background:#faf9fc;padding:25px 14px;border-radius:14px;align-items:center;gap:7px;overflow-wrap:anywhere;text-align:center}
 .drop b {max-width:100%}
+.pick-file {position:relative;display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+.pick-file input {position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+.pick-file:focus-within {outline:2px solid #7055ac;outline-offset:3px;border-radius:6px}
 .drop input {position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
 .spin {animation:spin 1s linear infinite}
 @keyframes spin {to{transform:rotate(360deg)}}

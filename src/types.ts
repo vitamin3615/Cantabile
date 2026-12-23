@@ -11,10 +11,30 @@ export interface LyricHit extends LyricCandidate { lyrics:string; lines?:LyricLi
 export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'; timing:'word'|'line'|'estimated' }
 export interface LineResult { index:number; pitch:number|null; timing:number|null; coverage:number }
 export interface Lesson { title: string; artist: string; bpm: number; phrases: Phrase[]; duration?: number }
+export interface ScoreInfo {
+  format: 'eop' | 'mid' | 'pdf'; name: string; bpm: number; meter: [number, number]
+  key: number; octave: number; aligned?: AlignReport
+}
+export interface AlignReport {
+  mode: 'lyrics' | 'global'; tempo: number
+  jumps: { from: number; to: number }[]
+  lines: { matched: number; total: number }
+  pitchAgreement: number
+}
+export interface ParsedScore {
+  format: 'eop' | 'mid' | 'pdf'; title: string; artist: string
+  bpm: number; meter: [number, number]
+  melody: Note[]; accompaniment: Note[]; duration: number
+  lyrics?: string[]; flaggedMeasures?: number
+}
+export interface PdfScoreRequest { bytes: Uint8Array; name: string }
 export interface Song extends Lesson {
-  id: string; kind: 'demo'|'file'|'youtube'; duration: number; videoId?: string
+  id: string; kind: 'demo'|'file'|'youtube'|'score'; duration: number; videoId?: string
   // Preserve notes outside lyric windows so later timing corrections are reversible.
   guide?: Note[]
+  // Left-hand/harmony notes in the original key on the song timeline. Shifted by track key only, never vocal octave.
+  accompaniment?: Note[]
+  score?: ScoreInfo
 }
 export type Mode = 'phrase'|'section'|'full'
 export interface Point { time: number; midi: number }
@@ -27,6 +47,7 @@ export interface VoiceSettings { profile?: VoiceProfile; autoFit: boolean }
 export interface Metrics {
   pitch: number | null; timing: number | null; coverage: number; cents: number | null
   offsetMs: number | null; voicedSeconds: number; weakest: number | null
+  octaveShift?: number
   pitchSpot?: { start: number; target: string; cents: number }
 }
 export interface Advice {

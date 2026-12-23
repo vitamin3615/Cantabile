@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { coach, createLesson } from './gemini'
+import { coach, createLesson, readPdfScore } from './gemini'
 import { findLyrics, videoDetails } from './lyrics'
 import { endSeparation, separate } from './instrumental'
 
@@ -16,8 +16,9 @@ const supplied = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
 let saved = ''
 let enabled = false
 
-// Load the opt-in separately from the credential. A different Windows account cannot decrypt a copied key.
-if (existsSync(configPath)) {
+/** Load the opt-in separately from the credential. A different Windows account cannot decrypt a copied key. */
+function loadConfig() {
+  if (!existsSync(configPath)) return
   try {
     const data = JSON.parse(readFileSync(configPath, 'utf8'))
     if (data.secret) saved = safeStorage.decryptString(Buffer.from(data.secret, 'base64'))
@@ -64,7 +65,9 @@ async function playerUrl() {
   return playerOrigin
 }
 
-app.whenReady().then(() => {
+/** Open the studio window and register its operations. Electron must be ready before safeStorage can decrypt. */
+function start() {
+  loadConfig()
   const win = new BrowserWindow({
     width: 1392, height: 936, minWidth: 1010, minHeight: 700, show: false, autoHideMenuBar: true,
     backgroundColor: '#f9f8f5', icon: join(__dirname, '../dist/icon.png'),
@@ -109,7 +112,16 @@ app.whenReady().then(() => {
   })
   handle('prepare', request => createLesson(key(), model, request))
   handle('coach', request => coach(key(), model, request))
+  handle('readScore', request => readPdfScore(key(), model, request))
   win.once('ready-to-show', () => win.show())
   void win.loadFile(page)
-})
+  app.on('second-instance', () => {
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  })
+}
+
+// Chromium locks the saved library to one process, so a second launch would open empty and lose its changes.
+if (app.requestSingleInstanceLock()) void app.whenReady().then(start)
+else app.quit()
 app.on('window-all-closed', () => { player.close(); app.quit() })

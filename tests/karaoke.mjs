@@ -90,6 +90,13 @@ try {
   const rhythmBox=await page.locator('.performance-rhythm__canvas').boundingBox()
   assert(rhythmBox && rhythmBox.width>100 && rhythmBox.height>=28,'expected visible rhythm histogram canvas during playback')
   await capture('karaoke')
+  const demoPiano=await page.evaluate(async()=>{
+    const buf=await window.musicBlobs.get(window.karaokeAudio.src).arrayBuffer()
+    const view=new DataView(buf)
+    return {channels:view.getUint16(22,true),rate:view.getUint32(24,true)}
+  })
+  assert.equal(demoPiano.rate,44100,'expected native 44.1 kHz Salamander demo piano WAV, got '+demoPiano.rate)
+  assert.equal(demoPiano.channels,2,'expected stereo Salamander demo piano WAV, got '+demoPiano.channels)
   await click('Pause karaoke')
   const initial=Number(await cursor.inputValue())
   await page.waitForTimeout(160)
@@ -121,18 +128,6 @@ try {
   await click('Pause karaoke')
   const shiftedTrack=await sourceHz()
   assert(Math.abs(shiftedTrack-196)<6,'expected transposed track at 196 Hz, got '+shiftedTrack)
-  await click('Piano melody')
-  await click('Play karaoke')
-  await page.waitForFunction(()=>window.karaokeAudio.currentTime>.35)
-  await click('Pause karaoke')
-  const pianoInfo=await page.evaluate(async()=>{
-    const buf=await window.musicBlobs.get(window.karaokeAudio.src).arrayBuffer()
-    const view=new DataView(buf)
-    return {channels:view.getUint16(22,true),rate:view.getUint32(24,true)}
-  })
-  assert.equal(pianoInfo.rate,44100,'expected native 44.1 kHz Karaoke piano WAV, got '+pianoInfo.rate)
-  const pianoHz=await sourceHz()
-  assert(Math.abs(pianoHz-196)<6,'expected transposed piano at 196 Hz, got '+pianoHz)
   await page.getByLabel('Instrumental file').setInputFiles(music)
   await page.getByRole('button',{name:'My instrumental',exact:true}).waitFor()
   await page.getByLabel('Karaoke speed').selectOption('1.25')
@@ -157,12 +152,9 @@ try {
   })
   assert(layout.overflowX<=1,'expected no horizontal overflow at 1030x730, got '+layout.overflowX)
   assert(layout.overlap<=1,'expected no overlap between lyrics center and controls at 1030x730, got '+layout.overlap)
-  assert(layout.hasPiano && layout.hasAddPiano,'expected Piano melody and Add piano buttons visible at 1030x730')
+  assert(!layout.hasPiano && !layout.hasAddPiano,'expected guessed Piano melody and Add piano hidden on uploaded file songs')
   await capture('karaoke-small')
   await click('Pause karaoke')
-  await click('Add piano')
-  await click('Play karaoke')
-  await page.waitForFunction(()=>!window.karaokeAudio.paused)
   await click('Exit karaoke')
   assert(await page.evaluate(()=>window.karaokeAudio.paused))
   assert.deepEqual(await counts(),[0,0])
@@ -180,7 +172,7 @@ try {
   // Verify automatic background HT-Demucs vocal separation on upload, sub-beat Jianpu beams, and real-time Vocal volume mixing.
   await click('Add song')
   await page.getByLabel('Choose song').setInputFiles(duet)
-  await page.locator('dialog textarea').fill('[00:00.00] 只是心中枷鎖\n[00:01.40] 只是愛妳的心超出了界限\n[00:04.20] Keep the groove')
+  await page.locator('dialog textarea').fill('[00:00.00] 只是心中枷鎖 只是愛妳的心超出了界限 只是心中枷鎖 只是愛妳的心超出了界限 只是心中枷鎖 只是愛妳的心\n[00:03.80] Keep the groove')
   await click('Create lesson')
   await page.locator('dialog').waitFor({state:'detached'})
   const duetId=await page.evaluate(()=>JSON.parse(localStorage.getItem('library')).at(-1).song.id)
@@ -203,6 +195,24 @@ try {
   await click('Play karaoke')
   await page.waitForFunction(()=>window.karaokeAudio.currentTime>.35)
   assert((await page.locator('.performance-lyrics [data-sub]').count())>=4,'expected 1-beat sub-beat Jianpu brackets on rapid phrase')
+  const beamGeometry=await page.evaluate(()=>{
+    const tokens=Array.from(document.querySelectorAll('.performance-lyrics__current [data-sub]'))
+    const rows=[]
+    for (const el of tokens) {
+      const r=el.getBoundingClientRect()
+      const row=rows.find(g=>Math.abs(g.top-r.top)<12)
+      if (row) { row.top=Math.min(row.top,r.top); row.bottom=Math.max(row.bottom,r.bottom) }
+      else rows.push({top:r.top,bottom:r.bottom})
+    }
+    rows.sort((a,b)=>a.top-b.top)
+    const rhythmTop=document.querySelector('.performance-rhythm')?.getBoundingClientRect().top ?? Infinity
+    return {rows,rhythmTop}
+  })
+  assert(beamGeometry.rows.length>=2,'expected rapid CJK lyric to wrap onto >=2 lines, got '+beamGeometry.rows.length)
+  assert(beamGeometry.rows[0].bottom<=beamGeometry.rows[1].top+1,
+    `expected zero overlap between line 1 beam box (${beamGeometry.rows[0].bottom.toFixed(1)}) and line 2 top (${beamGeometry.rows[1].top.toFixed(1)})`)
+  assert(beamGeometry.rows.at(-1).bottom<=beamGeometry.rhythmTop+1,
+    `expected zero overlap between last line beam box (${beamGeometry.rows.at(-1).bottom.toFixed(1)}) and rhythm area (${beamGeometry.rhythmTop.toFixed(1)})`)
   await capture('karaoke-subbeat')
   await vocalSlider.fill('0.35')
   await page.getByText(/Guide vocals at 35%/).waitFor()
@@ -233,6 +243,6 @@ try {
   await click('Exit karaoke')
   assert.deepEqual(await counts(),[0,0])
   assert.deepEqual(errors,[])
-  console.log('Karaoke checks passed. Transposed track',shiftedTrack,'Hz, piano',pianoHz,'Hz, instrumental',frequency,'Hz, 4-ch vocal mixer ('+vocalKind+'):',
+  console.log('Karaoke checks passed. Demo stereo piano',demoPiano.rate+'Hz/'+demoPiano.channels+'ch, transposed track',shiftedTrack,'Hz, instrumental',frequency,'Hz, 4-ch vocal mixer ('+vocalKind+'):',
     vocalAttenDb.toFixed(1),'dB vocal attenuation with',instGain.toFixed(3),'backing gain and',origGain.toFixed(3),'original gain. No microphone calls or saved takes.')
 } finally {await app.close()}

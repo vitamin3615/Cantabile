@@ -456,7 +456,7 @@ function computeVoicedSeconds(
 }
 
 /** Selects a consistent global octave shift (in semitones) that best aligns voiced points to target notes. */
-function chooseOctaveShift(voicedPoints: Point[], notes: Note[]): number {
+export function chooseOctaveShift(voicedPoints: Point[], notes: Note[]): number {
   const diffs: number[] = [];
   for (const note of notes) {
     const dur = note.end - note.start;
@@ -798,6 +798,7 @@ export function analyze(points: Point[], song: Song, first: number, last: number
     offsetMs: overall.offsetMs,
     voicedSeconds,
     weakest,
+    ...(octaveShift !== 0 ? { octaveShift } : {}),
     ...(pitchSpot ? {pitchSpot} : {}),
   };
 }
@@ -897,7 +898,24 @@ function segmentNotes(points: Point[], duration: number, samples?: Float32Array,
   for (let i = 1; i < smoothed.length; i++) {
     const pt = smoothed[i]!;
     const gap = pt.time - segEnd;
-    if (gap > gapSplit || Math.abs(pt.midi - refMidi) >= 0.85) {
+    let shouldSplit = gap > gapSplit;
+    if (!shouldSplit && Math.abs(pt.midi - refMidi) >= 0.85) {
+      // Guard against wide operatic vibrato (+-55..90c): require the pitch shift to persist across ~140 ms (7 frames).
+      const look: number[] = [pt.midi];
+      let prevT = pt.time;
+      let hitGap = false;
+      for (let k = i + 1; k < smoothed.length && look.length < 7; k++) {
+        const nxt = smoothed[k]!;
+        if (nxt.time - prevT > gapSplit) { hitGap = true; break; }
+        look.push(nxt.midi);
+        prevT = nxt.time;
+      }
+      const sustained = look.length >= 4 || (hitGap && look.length >= 3) || (i + look.length >= smoothed.length && look.length >= 3);
+      if (sustained && Math.abs(median(look) - refMidi) >= 0.78) {
+        shouldSplit = true;
+      }
+    }
+    if (shouldSplit) {
       flush();
       segStart = pt.time;
       segEnd = pt.time;
@@ -906,12 +924,41 @@ function segmentNotes(points: Point[], duration: number, samples?: Float32Array,
     } else {
       segEnd = pt.time;
       segMidis.push(pt.midi);
-      refMidi = median(segMidis.slice(-5));
+      refMidi = median(segMidis.slice(-9));
     }
   }
   flush();
 
   if (rawNotes.length === 0) return [];
+
+  // 0. Global tuning-offset compensation (circular mean across steady notes >= 220 ms) before integer rounding.
+  let steadyDur = 0;
+  let sinSum = 0;
+  let cosSum = 0;
+  for (const n of rawNotes) {
+    const d = n.end - n.start;
+    if (d < 0.22) continue;
+    const ang = 2 * Math.PI * n.center;
+    sinSum += d * Math.sin(ang);
+    cosSum += d * Math.cos(ang);
+    steadyDur += d;
+  }
+  if (steadyDur >= 1.2) {
+    const tuningOffset = Math.atan2(sinSum, cosSum) / (2 * Math.PI); // in [-0.5, 0.5] semitones
+    let devSum = 0;
+    for (const n of rawNotes) {
+      const d = n.end - n.start;
+      if (d < 0.22) continue;
+      let diff = ((n.center - tuningOffset - Math.round(n.center - tuningOffset)) + 1.5) % 1 - 0.5;
+      devSum += d * Math.abs(diff);
+    }
+    if (Math.abs(tuningOffset) <= 0.45 && devSum / steadyDur <= 0.18) {
+      for (const n of rawNotes) {
+        n.center -= tuningOffset;
+        n.midi = Math.max(minMidi, Math.round(n.center));
+      }
+    }
+  }
 
   // 1. Dynamic vocal activity gate: reject faint separation bleed during instrumental intros or solos.
   let active = rawNotes;

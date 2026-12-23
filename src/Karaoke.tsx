@@ -16,6 +16,10 @@ export interface TokenRhythm {
   sub: 0 | 1 | 2;
   groupStart: boolean;
   groupEnd: boolean;
+  // Neighboring beat groups alternate tones so each connected group reads as one color.
+  tone?: 'a' | 'b';
+  // One syllable carried across several notes.
+  slur?: boolean;
 }
 
 /** Tokenizes a lyric into weighted karaoke units that preserve Latin word kerning and CJK character wrapping. */
@@ -178,7 +182,7 @@ export function syllableCount(text:string) {
   return Math.max(1,cjk+latin)
 }
 
-/** Detect sub-beat rapid clusters (e.g. 2+ characters per beat) and group them into 1-beat Jianpu brackets. */
+/** Detect sub-beat rapid clusters (e.g. 2+ characters per beat), group them into 1-beat Jianpu brackets, and mark slurred syllables. */
 export function phraseSubdivisions(phrase:Phrase, bpm?:number):TokenRhythm[] {
   const tokens=unitsFor(phrase)
   const out:TokenRhythm[]=tokens.map(()=>({sub:0,groupStart:false,groupEnd:false}))
@@ -237,8 +241,15 @@ export function phraseSubdivisions(phrase:Phrase, bpm?:number):TokenRhythm[] {
     }
   }
 
+  if (hasTimed) for (let i=0;i<tokens.length;i++) {
+    if (!syl[i]) continue
+    // Notes start slightly before their word is heard. Ignore ornaments and repeats of one pitch.
+    const pitches=phrase.notes.filter(n=>n.start>=starts[i]!-.08 && n.start<ends[i]!-.08 && n.end-n.start>=.1).map(n=>Math.round(n.midi))
+    out[i]!.slur=pitches.filter((midi,k)=>midi!==pitches[k-1]).length>syl[i]!
+  }
+
   // Group contiguous rapid runs into 1-beat brackets (2-char pairs for eighth-notes, up to 3-4 for triplets/sixteenths).
-  let i=0
+  let i=0, groups=0
   while (i<tokens.length) {
     if (!rawSub[i]) { i++; continue }
     const run=[i]
@@ -276,9 +287,10 @@ export function phraseSubdivisions(phrase:Phrase, bpm?:number):TokenRhythm[] {
       // Avoid stranding an isolated 1-syllable character at the end of an odd-length rapid run.
       if (group.length===1 && gSyl===1) continue
       const finalSub=(gSub===2 ? 2 : 1) as 1|2
+      const tone=groups++%2 ? 'b' : 'a'
       for (let g=0;g<group.length;g++) {
         const idx=group[g]!
-        out[idx]={sub:finalSub,groupStart:g===0,groupEnd:g===group.length-1}
+        out[idx]={...out[idx]!,sub:finalSub,groupStart:g===0,groupEnd:g===group.length-1,tone}
       }
     }
   }
@@ -293,7 +305,7 @@ export function hasQuickSubdivision(phrase?:Phrase, bpm?:number) {
   return count>=2
 }
 
-/** Sweep the current phrase at the shared song clock, marking rapid 1-beat clusters with Jianpu under-beams. */
+/** Sweep the current phrase at the shared song clock. Color and underline mark syllables sharing a beat, and an arc marks a slur. */
 export function Karaoke({phrase,time,bpm,preview=false}:{phrase:Phrase;time:number;bpm?:number;preview?:boolean}) {
   const tokens=useMemo(()=>unitsFor(phrase),[phrase])
   const rhythms=useMemo(()=>phraseSubdivisions(phrase,bpm),[phrase,bpm])
@@ -322,7 +334,9 @@ export function Karaoke({phrase,time,bpm,preview=false}:{phrase:Phrase;time:numb
       className={'cantabile-stage__token'+(state?' cantabile-stage__token'+state:'')}
       data-sub={r?.sub || undefined}
       data-group-start={r?.sub && r.groupStart ? '' : undefined}
-      data-group-end={r?.sub && r.groupEnd ? '' : undefined}>
+      data-group-end={r?.sub && r.groupEnd ? '' : undefined}
+      data-tone={r?.tone}
+      data-slur={r?.slur ? '' : undefined}>
       {active?<><span className="cantabile-stage__token-base">{text}</span><span
         className="cantabile-stage__token-fill" aria-hidden="true" style={{maskImage:mask}}>{text}</span></>:text}
     </span>{/\s$/.test(token.text)?' ':''}</span>

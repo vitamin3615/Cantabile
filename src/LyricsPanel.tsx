@@ -66,7 +66,7 @@ export function LyricsPanel({song,info,notice,progress,current,first,last,time,l
       </div>
       <div className="row spread">
         <span title={info?.timing==='word'?'Uses supplied word cues where available. Other words are estimated.':'Word movement is estimated from notes or line duration.'}>
-          {info?info.source+' · '+syncLabel[info.timing]:song.kind==='demo'?'Piano guide':'Phrase timing'}
+          {info?info.source+' · '+syncLabel[info.timing]:song.kind==='demo'?'Piano guide':song.kind==='score'?'Sheet music':'Phrase timing'}
         </span>
         {following ? <b className="line-position">Line {current+1} of {count}</b> :
           suggested>=0 && practiced>0 && <button className="text" disabled={locked} onClick={()=>select(suggested,true)}>

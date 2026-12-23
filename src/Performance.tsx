@@ -38,7 +38,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
   const [rate,setRate]=useState(speed)
   const [loading,setLoading]=useState(true)
   const [backing,setBacking]=useState<BackingTrack>()
-  const [source,setSource]=useState<KaraokeSource>(()=>song.kind==='demo'?'piano':song.kind==='file'?'original':'instrumental')
+  const [source,setSource]=useState<KaraokeSource>(()=>(song.kind==='demo' || song.kind==='score')?'piano':song.kind==='file'?'original':'instrumental')
   const [guide,setGuide]=useState(false)
   const [status,setStatus]=useState('')
   const [error,setError]=useState('')
@@ -55,6 +55,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
   const rawRef=useRef(raw); rawRef.current=raw
   const onVocalGuideRef=useRef(onVocalGuide); onVocalGuideRef.current=onVocalGuide
   useEffect(()=>{if (!playing || song.id!==renderSong.id) setRenderSong(song)},[song,playing,renderSong.id])
+  const allowPiano=song.kind!=='file' || Boolean(song.score)
   const mapped=song.phrases.some(p=>p.notes.length)
   const sung=song.phrases.some(p=>p.text.trim())
   const canSeparate=song.kind==='file' && !!raw
@@ -331,15 +332,15 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
         <div className="performance-options">
           {status ? <div className="row" role="status"><LoaderCircle className="spin"/>{statusText}
             <button onClick={()=>{if (status==='separating') cancelBacking(song.id); task.current?.abort()}}>Cancel</button></div> : <>
-            {mapped && <button aria-pressed={source==='piano'} onClick={()=>{pickedSource.current=true;setSource('piano');setError('')}}><Piano/>Piano melody</button>}
+            {allowPiano && mapped && <button aria-pressed={source==='piano'} onClick={()=>{pickedSource.current=true;setSource('piano');setError('')}}><Piano/>Piano melody</button>}
             {canSeparate && backing?.kind!=='separated' && <button aria-pressed={source==='original'} onClick={()=>{pickedSource.current=true;setSource('original');setVocalVolume(1);setError('')}}><Headphones/>Original track</button>}
             {backing && <button aria-pressed={source===backing.kind} onClick={()=>{pickedSource.current=true;setSource(backing.kind);setError('')}}><Headphones/>
               {backing.kind==='separated'?'Backing track':'My instrumental'}</button>}
-            {source!=='piano' && mapped && hasPlayable && <button aria-pressed={guide} onClick={()=>setGuide(!guide)}><Piano/>Add piano</button>}
+            {allowPiano && source!=='piano' && mapped && hasPlayable && <button aria-pressed={guide} onClick={()=>setGuide(!guide)}><Piano/>Add piano</button>}
             {canSeparate && backing?.kind!=='separated' && (bgProgress!==undefined
               ? <span className="performance-prep" role="status"><LoaderCircle className="spin"/>Preparing backing · {Math.round(bgProgress*100)}%</span>
               : <button disabled={!idle} onClick={()=>void prepare(undefined,0)}><AudioLines/>Remove vocals</button>)}
-            {song.kind!=='demo' && <button disabled={!idle} onClick={()=>file.current?.click()}><Upload/>{backing?.kind==='instrumental'?'Change instrumental':'Add instrumental'}</button>}
+            {song.kind!=='demo' && song.kind!=='score' && <button disabled={!idle} onClick={()=>file.current?.click()}><Upload/>{backing?.kind==='instrumental'?'Change instrumental':'Add instrumental'}</button>}
             <input type="file" hidden ref={file} aria-label="Instrumental file" accept=".mp3,.mp4,.m4a,.wav" onChange={e=>{
               const upload=e.target.files?.[0];e.target.value=''
               if (upload) void prepare(upload)

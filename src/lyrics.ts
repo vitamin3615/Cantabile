@@ -1,6 +1,7 @@
 import type { LyricHit, LyricInfo, LyricLine, LyricWord, Phrase, Song } from './types'
 import type { Entry } from './lesson'
 import { expectedPhraseSpan, syllableCount, tokenizeLyric } from './Karaoke'
+import { placeLyrics, type alignScore } from './score'
 
 const stamp = /^\[(\d+):(\d{1,2}(?:[.:]\d+)?)\]\s*/
 const badTime = 'Line times must increase and stay within the song.'
@@ -153,9 +154,23 @@ export function align(song:Song, lyrics:string):Phrase[] {
       return p.text===text?p:{start:p.start,end:p.end,text,notes:p.notes}
     })
   }
-  if (isTimed(lyrics)) return mapLines(song,readLrc(lyrics,song.duration))
+  if (isTimed(lyrics)) {
+    const parsed=readLrc(lyrics,song.duration)
+    if (song.kind==='score' && parsed.some(l=>l.start>=song.duration-.05)) {
+      const notes=song.guide??song.phrases.flatMap(p=>p.notes)
+      const placed=placeLyrics(notes,parsed,song.bpm,song.duration)
+      if (!placed.lines.length) throw new Error('Could not match those lyrics to this sheet music.')
+      return mapLines(song,placed.lines)
+    }
+    return mapLines(song,parsed)
+  }
   const lines=lyrics.split(/\r\n?|\n/).map(l=>l.trim()).filter(l=>l && !/^\[[a-z]+:/i.test(l))
   if (!lines.length) return song.phrases.map(({words:_w,cues:_c,singEnd:_s,...p})=>({...p,text:''}))
+  if (song.kind==='score') {
+    const notes=song.guide??song.phrases.flatMap(p=>p.notes)
+    const placed=placeLyrics(notes,lines.map(text=>({text})),song.bpm,song.duration)
+    if (placed.lines.length) return mapLines(song,placed.lines)
+  }
   return mapLines(song,estimate(song,lines))
 }
 
@@ -202,6 +217,13 @@ export function remap(entry:Entry,song:Song,lyrics?:LyricInfo):Entry {
   const changed=prior.length!==song.phrases.length || song.phrases.some((p,i)=>
     p.start!==prior[i].start || p.end!==prior[i].end || JSON.stringify(p.notes)!==JSON.stringify(prior[i].notes))
   return {...entry,song,lyrics,mapRevision:(entry.mapRevision??0)+(changed?1:0)}
+}
+
+/** Replace an entry's guide and piano part with sheet music aligned to its recording. */
+export function applyScore(entry:Entry, aligned:ReturnType<typeof alignScore>):Entry {
+  const song=withGuide({...entry.song,bpm:aligned.bpm,guide:aligned.guide,accompaniment:aligned.accompaniment,
+    score:aligned.scoreInfo,phrases:[]},aligned.phrases)
+  return {...remap(entry,song,entry.lyrics),method:'score',pendingScore:undefined}
 }
 
 /** Score candidate global lyric offsets against vocal energy and onsets in pcm, returning best lag and confidence metrics. */
@@ -368,7 +390,10 @@ export function withVocalCues(song:Song, pcm?:Float32Array, isIsolatedVocal=fals
       }
     }
     // Guard against a previous line's held vowel spilling across p.start before a breath valley and real re-attack.
-    if (env[f0]!>=startThresh && winEnd-p.start>=2.0 && maxLeadFrames-f0>=8) {
+    // A voice that only just began before p.start is this line's own first syllable.
+    const heldFrames=Math.round(.25/frameSec)
+    const heldIn=f0>=heldFrames && env.subarray(f0-heldFrames,f0+1).every(e=>e>=startThresh)
+    if (heldIn && winEnd-p.start>=2.0 && maxLeadFrames-f0>=8) {
       for (let v=f0+4;v<=maxLeadFrames-2;v++) {
         if (env[v]!>=floor+.48*(peak-floor)) continue
         for (let r=v+1;r<=Math.min(maxLeadFrames,v+6);r++) {

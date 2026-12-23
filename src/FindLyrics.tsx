@@ -3,8 +3,9 @@ import { Check, LoaderCircle, Search, Sparkles } from 'lucide-react'
 import { message, Offset, SongFields } from './Dialogs'
 import { clock, wav } from './lesson'
 import type { Entry } from './lesson'
-import { autoOffset, fromHit, mapLines, readLrc, remap, timeTag, timing, withGuide } from './lyrics'
+import { autoOffset, fromHit, isTimed, mapLines, readLrc, remap, timeTag, timing, withGuide } from './lyrics'
 import { inferSong } from './lyricMatch'
+import { placeLyrics } from './score'
 import { lookup } from './songInfo'
 import type { LyricHit, LyricInfo, Phrase, Song } from './types'
 
@@ -35,7 +36,7 @@ export function FindLyrics({entry,pcm,ai,save}:{
     setBusy('Finding lyrics…');setError('');setDescription('');setOffset(0)
     setMatches([]);setSelected(undefined);setMapped(undefined)
     try {
-      const {matches,automatic}=await lookup({title,artist,duration:song.duration})
+      const {matches,automatic}=await lookup({title,artist,duration:song.kind==='score'?0:song.duration})
       if (!live.current) return
       setMatches(matches)
       setSelected(matches.find(h=>h.id===automatic)??matches[0])
@@ -67,6 +68,17 @@ export function FindLyrics({entry,pcm,ai,save}:{
       if (mapped) {
         phrases=offset ? mapLines(mapped,mapped.phrases,offset) : mapped.phrases
         info={source:'Gemini',timing:'estimated'}
+      } else if (song.kind==='score') {
+        const rawLines=selected!.lines?.length ? selected!.lines :
+          isTimed(selected!.lyrics) ? readLrc(selected!.lyrics,86400) :
+          selected!.lyrics.split(/\r\n?|\n/).map(l=>l.trim()).filter(l=>l && !/^\[[a-z]+:/i.test(l)).map(text=>({text}))
+        const notes=song.guide??song.phrases.flatMap(p=>p.notes)
+        const placed=placeLyrics(notes,rawLines,song.bpm,song.duration)
+        if (!placed.lines.length) throw new Error('Could not place these lyrics onto the sheet music.')
+        phrases=mapLines(song,placed.lines)
+        info={source:'LRCLIB',timing:timing(phrases,true)}
+        const next=remap(entry,withGuide(song,phrases),info)
+        return {next,phrases,info,note:`${placed.matched} of ${placed.total} lines placed on sheet music`}
       } else {
         phrases=fromHit(song,selected!,offset)
         info={source:'LRCLIB',timing:timing(phrases,selected!.timing!=='plain')}
@@ -95,17 +107,17 @@ export function FindLyrics({entry,pcm,ai,save}:{
         <span>{hit.duration?clock(hit.duration):'—'}<small>{format[hit.timing]}</small></span>
       </button>)}</div>}
     {preview?.phrases && <div className="lyric-preview">
-      <b>{preview.phrases.length} lines · {preview.info.timing==='estimated'?'Estimated timing':format[preview.info.timing]}</b>
+      <b>{preview.note ?? `${preview.phrases.length} lines · ${preview.info.timing==='estimated'?'Estimated timing':format[preview.info.timing]}`}</b>
       {preview.phrases.map((p,i)=><p key={i}><time>{timeTag(p.start).slice(1,-1)}</time>{p.text}</p>)}
     </div>}
-    {preview && <Offset seconds={offset} set={setOffset} onSync={pcm && !mapped && selected && selected.timing!=='plain' ? ()=>{
+    {preview && song.kind!=='score' && <Offset seconds={offset} set={setOffset} onSync={pcm && !mapped && selected && selected.timing!=='plain' ? ()=>{
       try {
         const lines=selected.lines?.length ? selected.lines : readLrc(selected.lyrics,song.duration)
         setOffset(autoOffset(pcm,lines)); setError('')
       } catch(e) { setError(message(e)) }
     } : undefined}/>}
     {(error||preview?.error) && <p role="alert" className="error">{error||preview?.error}</p>}
-    {ai && (pcm||song.videoId) && <div className="field">
+    {ai && song.kind!=='score' && (pcm||song.videoId) && <div className="field">
       <button className="text" disabled={!!busy} onClick={mapWithGemini}><Sparkles/>Map this recording with Gemini</button>
       <small>Sends the original audio or YouTube link and {selected?'selected':'current'} lyrics to Google.</small>
     </div>}

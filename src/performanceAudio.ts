@@ -1,7 +1,7 @@
 import { decodeMusic, monoAt } from './audio'
 import { addMelody, limitJointPeak, musicRate, splitBacking } from './backing'
 import type { BackingStemsOut } from './backing'
-import { playStudy } from './demo'
+import { playStudy, playStudyStereo } from './demo'
 import { transpose } from './fit'
 import { clock, media, sampleRate, waveBytes } from './lesson'
 import type { BackingTrack, Song, Stereo } from './types'
@@ -345,14 +345,19 @@ function matchLength(channels:Stereo, length:number):Stereo {
   }) as Stereo
 }
 
-/** Keep Karaoke piano guides in a clear lead register (>= E3) so voice-profile octave shifts never clash with bass instruments. */
+/** Keep Karaoke piano guides in a clear lead register above left-hand chords and bass instruments. */
 function karaokePianoSong(song:Song):Song {
   if (song.kind==='demo') return song
   const midis=song.phrases.flatMap(p=>p.notes.map(n=>n.midi)).filter(Number.isFinite).sort((a,b)=>a-b)
   if (!midis.length) return song
+  let floor=52
+  if (song.accompaniment?.length) {
+    const acc=song.accompaniment.map(n=>n.midi).filter(Number.isFinite).sort((a,b)=>a-b)
+    if (acc.length) floor=Math.max(floor,(acc[Math.floor(acc.length*.75)]??52)+4)
+  }
   let lift=0
-  const med=midis[midis.length>>1]!
-  while (med+lift<52) lift+=12
+  const med=midis[midis.length>>1]!, maxMidi=midis[midis.length-1]!
+  while (med+lift<floor && maxMidi+lift+12<=88) lift+=12
   return lift ? transpose(song,lift) : song
 }
 
@@ -367,15 +372,15 @@ export async function performanceAudio(
   signal:AbortSignal
 ):Promise<{blob:Blob;stemMix:boolean}> {
   if (source==='piano') {
-    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
-    return {blob:new Blob([waveBytes([cue,cue],musicRate)],{type:'audio/wav'}),stemMix:false}
+    const channels=playStudyStereo(karaokePianoSong(song),shift,musicRate,true)
+    return {blob:new Blob([waveBytes(channels,musicRate)],{type:'audio/wav'}),stemMix:false}
   }
   if (source==='original') {
     const orig=await loadOriginal(song.id,raw)
     signal.throwIfAborted()
     const shifted=(shift ? await shiftMusic(orig,shift,signal) : orig) as Stereo
     if (!piano) return {blob:musicFile(shifted),stemMix:false}
-    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate,false)
     const mixed=addMelody(shifted,cue)
     limitJointPeak([mixed[0],mixed[1]])
     return {blob:musicFile(mixed),stemMix:false}
@@ -387,7 +392,7 @@ export async function performanceAudio(
     signal.throwIfAborted()
     const shifted=(shift ? await shiftMusic(music,shift,signal) : music) as Stereo
     if (!piano) return {blob:musicFile(shifted),stemMix:false}
-    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate,false)
     const mixed=addMelody(shifted,cue)
     limitJointPeak([mixed[0],mixed[1]])
     return {blob:musicFile(mixed),stemMix:false}
@@ -405,7 +410,7 @@ export async function performanceAudio(
   const four=shift ? await shiftMusic([back[0],back[1],orig[0],orig[1]],shift,signal) : [back[0],back[1],orig[0],orig[1]]
   let bPair:Stereo=[four[0]!,four[1]!], oPair:Stereo=[four[2]!,four[3]!]
   if (piano) {
-    const cue=playStudy(karaokePianoSong(song),shift,musicRate)
+    const cue=playStudy(karaokePianoSong(song),shift,musicRate,false)
     bPair=addMelody(bPair,cue)
     oPair=addMelody(oPair,cue)
   }

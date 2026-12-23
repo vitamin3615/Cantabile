@@ -95,6 +95,8 @@ try {
     assert.equal(await page.locator(surface+' .cantabile-stage__token--sung').textContent(),'Morning')
     assert.equal(await page.locator(surface+' .cantabile-stage__token--sweeping').count(),0)
   }
+  // Full song labels its bars like Phrase and Section do.
+  await page.waitForFunction(()=>[...document.querySelectorAll('.cantabile-stage__bar-word:not(.cantabile-stage__bar-word--dim)')].map(e=>e.textContent).join(' ')==='Morning light')
   await seek(3.55)
   await page.waitForFunction(()=>document.querySelector('.line.here .cantabile-stage__token-base')?.textContent==='sky')
   assert.equal(await page.locator('.cantabile-stage__lyric-current .cantabile-stage__token-base').textContent(),'sky')

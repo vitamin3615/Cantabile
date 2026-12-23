@@ -556,3 +556,15 @@ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+
+Salamander Grand Piano V3 (public/salamander.bin)
+Creative Commons Attribution 3.0 Unported (CC-BY 3.0)
+
+Copyright (c) Alexander Holm
+
+Sampled from a Yamaha C5 grand piano by Alexander Holm.
+Redistributed as a trimmed 44.1 kHz 16-bit PCM minor-third multisample bank (A1–D#6)
+derived from the Salamander Grand Piano V3 library (https://tonejs.github.io/audio/salamander/).
+License text: https://creativecommons.org/licenses/by/3.0/legalcode
