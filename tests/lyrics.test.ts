@@ -4,7 +4,7 @@ import { analyze } from '../src/analysis'
 import { demo } from '../src/demo'
 import { findActivePhraseIndex, lyricProgress } from '../src/Karaoke'
 import { lineProgress } from '../src/lineProgress'
-import { align, asLrc, autoOffset, correctedGuide, fromHit, mapLines, readLrc, remap, timeTag, timing, withGuide } from '../src/lyrics'
+import { align, asLrc, autoOffset, correctedGuide, fromHit, mapLines, readLrc, remap, retime, snapToVoice, timeTag, timing, voiceRises, withGuide } from '../src/lyrics'
 import { embeddedText } from '../src/songInfo'
 import { sampleRate } from '../src/lesson'
 import type { Entry } from '../src/lesson'
@@ -160,4 +160,39 @@ test('autoOffset aligns shifted lyric timestamps to vocal entrances and leaves a
   const shiftedOffset=autoOffset(makeVocals(2.75),lrc,sampleRate)
   assert(Math.abs(shiftedOffset-2.75)<=.15,'expected offset near +2.75s, got '+shiftedOffset)
   assert.equal(autoOffset(makeVocals(0),lrc,sampleRate),0)
+})
+
+test('marking line starts by ear moves the sheet, then only the lines after a later mark',()=>{
+  const starts=[10,14,20,26,30]
+  const guide=starts.map(start=>({start:start-2,end:start-1,midi:60}))
+  const words=[{text:'Two ',start:14,end:15},{text:'words',start:15,end:17}]
+  const song:Song={...demo,kind:'file',duration:60,guide,phrases:starts.map((start,i)=>(
+    {start,end:starts[i+1]??34,text:i===1?'Two words':'Line '+(i+1),notes:[],...(i===1?{words}:{})}))}
+  const at=(...marks:[number,number][])=>retime(song,marks.map(([line,time])=>({line,time}))).phrases
+  const all=at([2,18])
+  assert.deepEqual(all.map(p=>p.start),[8,12,18,24,28],'one mark moves every line')
+  assert.deepEqual(all.map(p=>p.end),[12,18,24,28,32])
+  assert.deepEqual(all.map(p=>p.notes.length),[1,1,1,1,1],'each line meets its own note again')
+  assert.deepEqual(all[1].words?.map(w=>w.start),[12,13])
+  const split=at([0,8],[3,34])
+  assert.deepEqual(split.map(p=>p.start),[8,12,18,34,38],'a longer break moves only what follows it')
+  assert.equal(split[2].end,24,'the line before the break keeps its length')
+  assert.deepEqual(at([3,40],[1,12],[1,12.1]).map(p=>p.start),[8.1,12.1,18.1,40,44],'marks can come in any order')
+  assert.deepEqual(at([1,50],[2,18]).map(p=>p.start),[8,12,18,24,28],'a newer mark replaces one it contradicts')
+  const tight=at([0,10],[4,15]).map(p=>p.start)
+  assert(tight.every((t,i)=>!i || t>tight[i-1]) && tight[4]===15,'lines stay in order when a mark leaves less room')
+  assert(at([3,4])[0].start>0,'lines never start before the song')
+  assert.throws(()=>at([4,.1]))
+  assert.deepEqual(song.phrases.map(p=>p.start),starts)
+})
+
+test('a click near a voice entrance is pulled toward it, and a click far from one stays put',()=>{
+  const voice=Float32Array.from({length:sampleRate*12},(_,i)=>{
+    const t=i/sampleRate
+    return (t>=3 && t<5) || t>=8 ? .3*Math.sin(2*Math.PI*220*t) : 0
+  })
+  const rises=voiceRises(voice,.4)
+  for (const click of [2.85,3,3.1,3.2]) assert(Math.abs(snapToVoice(click,rises)-3)<=.65*Math.abs(click-3))
+  assert.equal(snapToVoice(6.5,rises),6.5)
+  assert.equal(snapToVoice(3.2,voiceRises(new Float32Array(sampleRate*12),.4)),3.2)
 })

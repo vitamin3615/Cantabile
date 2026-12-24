@@ -1,4 +1,4 @@
-import type { LyricHit, LyricInfo, LyricLine, LyricWord, Phrase, Song } from './types'
+import type { LineMark, LyricHit, LyricInfo, LyricLine, LyricWord, Phrase, Song } from './types'
 import type { Entry } from './lesson'
 import { expectedPhraseSpan, syllableCount, tokenizeLyric } from './Karaoke'
 import { placeLyrics, type alignScore } from './score'
@@ -226,14 +226,14 @@ export function applyScore(entry:Entry, aligned:ReturnType<typeof alignScore>):E
   return {...remap(entry,song,entry.lyrics),method:'score',pendingScore:undefined}
 }
 
-/** Score candidate global lyric offsets against vocal energy and onsets in pcm, returning best lag and confidence metrics. */
-function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000) {
+/** Estimate the global lyric offset (in seconds) that best aligns timed lines to energy and onsets in a full mix. */
+export function autoOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000):number {
   const active=lines.filter(l=>l.text.trim())
-  if (active.length<2 || pcm.length<sampleHz) return {lag:0,bestPerLine:0,zeroPerLine:0,count:active.length}
+  if (active.length<2 || pcm.length<sampleHz) return 0
   const duration=pcm.length/sampleHz
   const hop=Math.max(1,Math.round(sampleHz*.05))
   const frames=Math.floor(pcm.length/hop)
-  if (frames<20) return {lag:0,bestPerLine:0,zeroPerLine:0,count:active.length}
+  if (frames<20) return 0
   const env=new Float64Array(frames)
   const onset=new Float64Array(frames)
   let prevSample=0, prevHp=0, meanEnv=0
@@ -259,7 +259,7 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
     absEnv+=Math.abs(env[f]!)
   }
   // Reject silent or flat-envelope recordings so Sync to audio returns 0 instead of an arbitrary boundary lag.
-  if (absEnv/frames<.012) return {lag:0,bestPerLine:0,zeroPerLine:0,count:active.length}
+  if (absEnv/frames<.012) return 0
   const prefix=new Float64Array(frames+1)
   for (let f=0;f<frames;f++) prefix[f+1]=prefix[f]!+env[f]!
 
@@ -272,7 +272,7 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
   })
   const firstStart=spans[0]!.start
   const lastStart=spans[spans.length-1]!.start
-  let bestStep=0, bestScore=-Infinity, zeroScore=0
+  let bestStep=0, bestScore=-Infinity
   for (let step=-500;step<=500;step++) {
     const lag=step*.05
     if (firstStart+lag<-.5 || lastStart+lag>=duration-.3) continue
@@ -290,24 +290,112 @@ function scoreOffset(pcm:Float32Array, lines:readonly {start:number; end?:number
       }
     }
     if (score>0) score*=1-.003*Math.abs(lag)
-    if (step===0) zeroScore=score
     if (score>bestScore) { bestScore=score; bestStep=step }
   }
-  const lag=Math.round(bestStep*5)/100 || 0
-  return {lag,bestPerLine:bestScore/spans.length,zeroPerLine:zeroScore/spans.length,count:spans.length}
+  return Math.round(bestStep*5)/100 || 0
 }
 
-/** Estimate the global lyric offset (in seconds) that best aligns timed lines to vocal energy and onsets in pcm. */
-export function autoOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000):number {
-  return scoreOffset(pcm,lines,sampleHz).lag
+/**
+ * Measure how clearly a voice comes in at each 20 ms, from 0 to 1: louder in the next seconds than in the same time before.
+ * vocal must be separated from the music. Returns nothing when it is close to silent.
+ */
+export function voiceRises(vocal:Float32Array, seconds:number, sampleHz=16000):number[] {
+  const hop=Math.round(sampleHz*.02), span=Math.round(seconds/.02)
+  const levels=Array.from({length:Math.floor(vocal.length/hop)},(_,f)=>
+    Math.sqrt(vocal.subarray(f*hop,(f+1)*hop).reduce((sum,x)=>sum+x*x,0)/hop))
+  const loud=levels.toSorted((a,b)=>a-b)[Math.floor(levels.length*.9)] ?? 0
+  if (loud<.01) return []
+  // Loudness from 0 (at least 20 dB below loud) to 1, summed so that any stretch can be averaged at once.
+  const sums=[0]
+  for (const level of levels) sums.push(sums.at(-1)!+Math.max(0,Math.min(1,1+Math.log10(level/loud+1e-9))))
+  return levels.map((_,f)=>f<span || f+span>levels.length ? 0 : Math.max(0,sums[f+span]!-2*sums[f]!+sums[f-span]!)/span)
 }
 
-/** Return a global lyric offset for automatic import only when a clear shift beats zero offset with high confidence. */
-export function verifiedAutoOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000):number {
-  const {lag,bestPerLine,zeroPerLine,count}=scoreOffset(pcm,lines,sampleHz)
-  if (count<6 || Math.abs(lag)<.45 || Math.abs(lag)>4.5) return 0
-  if (bestPerLine<=.15 || bestPerLine<Math.max(zeroPerLine+.10,zeroPerLine*1.35)) return 0
-  return lag
+/**
+ * Return the shift in seconds that best puts line starts where the singer comes in, or undefined unless one shift clearly wins.
+ * vocal must be separated from the music. A singer comes in where the voice gets louder and stays louder for 0.6 s.
+ */
+export function vocalOffset(vocal:Float32Array, lines:readonly {start:number; text:string}[], sampleHz=16000):number|undefined {
+  const starts=lines.filter(l=>l.text.trim()).map(l=>l.start)
+  if (starts.length<6) return undefined
+  const rises=voiceRises(vocal,.6,sampleHz)
+  // Catalog lines are rarely exact, so a rise also counts, less and less, up to 0.45 s away.
+  const near=Array.from({length:45},(_,i)=>Math.exp(-(((i-22)*.02/.15)**2)/2))
+  const entrances=rises.map((_,f)=>Math.max(...near.map((weight,i)=>weight*(rises[f+i-22] ?? 0))))
+  const mean=entrances.reduce((sum,x)=>sum+x,0)/entrances.length
+  const spread=Math.sqrt(entrances.reduce((sum,x)=>sum+(x-mean)**2,0)/entrances.length)
+  if (!spread) return undefined
+  /** Score how far the line starts sit above randomly placed ones after this shift, in standard errors. */
+  const score=(shift:number)=>starts.reduce((sum,start)=>
+    sum+(entrances[Math.round((start+shift)/.02)] ?? 0)-mean,0)/(spread*Math.sqrt(starts.length))
+  const tries=Array.from({length:201},(_,i)=>{const shift=(i-100)/20;return {shift,score:score(shift)}})
+  const best=tries.reduce((a,b)=>b.score>a.score ? b : a)
+  const rival=Math.max(...tries.filter(t=>Math.abs(t.shift-best.shift)>.75).map(t=>t.score))
+  return best.score>=5 && best.score>=rival+2.5 ? best.shift : undefined
+}
+
+/** Pull a line's start from time toward the clearest voice entrance within about 0.3 s. rises comes from voiceRises. */
+export function snapToVoice(time:number, rises:readonly number[]):number {
+  let best=.2, at=time
+  for (let f=Math.ceil((time-.45)/.02);f<=(time+.45)/.02;f++) {
+    const clear=(rises[f] ?? 0)*Math.exp(-(((f*.02-time)/.15)**2)/2)
+    if (clear>best) {best=clear;at=f*.02}
+  }
+  return at
+}
+
+/**
+ * Move lyric lines to the times a singer marked. A mark moves its line and the lines after it, up to the next mark.
+ * The first marked line also moves the lines before it, so a single mark shifts the whole sheet.
+ * A newer mark replaces older ones that it contradicts.
+ */
+export function retime(song:Song, marks:readonly LineMark[]):Song {
+  const {phrases,duration}=song
+  const kept=marks.reduce<LineMark[]>((old,mark)=>[...old.filter(m=>m.line<mark.line && m.time<mark.time),mark,
+    ...old.filter(m=>m.line>mark.line && m.time>mark.time)],[])
+  const stops=[{line:-1,time:0,from:0},...kept.map(m=>({...m,from:phrases[m.line].start})),
+    {line:phrases.length,time:duration,from:duration}]
+  const starts=phrases.map(p=>p.start)
+  stops.slice(1).forEach((b,k)=>{
+    const a=stops[k], lead=k ? a : b, shift=lead.time-lead.from
+    const between=phrases.slice(a.line+1,b.line)
+    // Lines that would run past the next mark or the song's edges are spread over the time that is left.
+    const crowded=between.length>0 && (between[0].start+shift<a.time ||
+      (b.time-b.from<shift && between.at(-1)!.start+shift>b.time-.3))
+    between.forEach((p,i)=>{
+      starts[a.line+1+i]=crowded ? a.time+(p.start-a.from)*(b.time-a.time)/(b.from-a.from) : p.start+shift
+    })
+    if (b.line<phrases.length) starts[b.line]=b.time
+  })
+  /** Round to 1 ms, so a line that ended where the next one starts still does. */
+  const ms=(time:number)=>Math.round(time*1000)/1000
+  return withGuide(song,mapLines(song,phrases.map((p,i)=>{
+    const start=ms(starts[i]), moved=start-p.start
+    const end=ms(Math.min(p.end+moved,starts[i+1] ?? duration))
+    const words=end-start<p.end-p.start-.002 ? undefined : p.words?.map(w=>({...w,start:w.start+moved,end:w.end+moved}))
+    return {start,end,text:p.text,words}
+  })))
+}
+
+/** Suggest a shift for Sync to audio: the singer's entrances when they clearly fit, otherwise the energy estimate from pcm. */
+export function audioOffset(pcm:Float32Array, lines:LyricLine[], vocal?:Float32Array):number {
+  return (vocal && vocalOffset(vocal,lines)) ?? autoOffset(pcm,lines)
+}
+
+/** Check catalog line times against the separated vocals once, moving every line when they are clearly early or late. */
+export function syncLyrics(entry:Entry, vocal:Float32Array):Entry {
+  const {song,lyrics}=entry
+  if (lyrics?.source!=='LRCLIB' || lyrics.timing!=='line' || lyrics.synced) return entry
+  const checked={...lyrics,synced:true}
+  const shift=vocalOffset(vocal,song.phrases) ?? 0
+  // Catalog times are usually good to a few tenths of a second, so smaller differences are left alone.
+  if (Math.abs(shift)>=.45) {
+    /** Move a time and round it to 1 ms, so a line and a note that start together still do. */
+    const move=(time:number)=>Math.max(0,Math.round((time+shift)*1000)/1000)
+    try { return remap(entry,withGuide(song,mapLines(song,song.phrases.map(p=>({start:move(p.start),end:move(p.end),text:p.text})))),checked) }
+    catch { /* A shift that pushes lines off the recording cannot be right. */ }
+  }
+  return {...entry,lyrics:checked}
 }
 
 /** Derive sub-line syllable cues and vocal end bounds from a 16 kHz audio or isolated-vocal envelope without altering word-sync metadata. */

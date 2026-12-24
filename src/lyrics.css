@@ -6,6 +6,13 @@
 .lyric-summary .row {gap:6px}
 .lyric-summary .text {font-size:12px}
 .lyric-summary p {margin-top:8px;line-height:1.4}
+.lyric-summary .fix-button {gap:4px;margin-right:auto;min-height:0;padding:2px 4px}
+.fix-timing {background:#f8f5fd}
+.fix-timing p {margin-block:6px 8px;min-height:2.8em;font-size:13px;color:var(--ink)}
+.fix-timing .primary {height:32px;padding:0 16px;font-size:13px}
+.fix-timing small {display:block;margin-top:8px}
+.fixing .stamp svg {width:12px;height:12px;margin-right:3px;vertical-align:-2px;color:var(--violet)}
+.fixing .line:focus {outline:2px solid var(--violet);outline-offset:-2px}
 .lyric-meter {position:relative;overflow:hidden;height:5px;border-radius:6px;background:#efecf3;margin:9px 0}
 .lyric-meter span {position:absolute;inset:0 auto 0 0;border-radius:inherit;background:#9277ce}
 .lyric-meter span+span {background:#42856e}
@@ -40,8 +47,6 @@
 .history-lines {margin-top:15px;max-height:250px;overflow:auto;scrollbar-width:thin}
 .history-lines>div {display:flex;align-items:baseline;gap:10px;justify-content:space-between;padding:9px 4px;border-top:1px solid var(--rule);font-size:14px}
 .history-lines small {white-space:nowrap}
-.library-progress {flex:none;text-align:right;font-size:14px;white-space:nowrap}
-.library-progress small {display:block;margin-top:2px}
 .song-fields {display:grid;grid-template-columns:1.25fr 1fr;gap:12px;min-width:0}
 .song-fields label,.song-fields input {min-width:0}
 .import-form,.import-form fieldset,.search-lyrics,.search-lyrics fieldset {gap:14px}

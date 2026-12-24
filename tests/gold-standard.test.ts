@@ -13,7 +13,7 @@ import { pianoBankLoaded, playStudy, playStudyStereo, voiceWarmup, warmup } from
 import { bestOctave, fitStats, recommendKey, recommendShift, transpose } from '../src/fit'
 import { sampleRate, waveBytes } from '../src/lesson'
 import { inferSong, rankLyrics } from '../src/lyricMatch'
-import { autoOffset, verifiedAutoOffset, withVocalCues } from '../src/lyrics'
+import { autoOffset, vocalOffset, withVocalCues } from '../src/lyrics'
 import { alignScore, compilePdfScore, placeLyrics, readEop, readMidi, scorePhrases } from '../src/score'
 import type { Note, Phrase, Point, Song, Stereo, VoiceProfile } from '../src/types'
 
@@ -601,7 +601,7 @@ describe('Gold Standard 5 — Lyric Sync, Silence-Safe autoOffset, Polyrhythmic 
     const sr = 16000
     const lines = [{ start: 5, text: 'First line' }, { start: 10, text: 'Second line' }]
     assert.equal(autoOffset(new Float32Array(sr * 15), lines, sr), 0, 'silent audio must return 0 offset')
-    assert.equal(verifiedAutoOffset(new Float32Array(sr * 15), lines, sr), 0)
+    assert.equal(vocalOffset(new Float32Array(sr * 15), lines, sr), undefined)
 
     const mkAudio = (bursts: Array<[number, number]>, dur = 5) => {
       const pcm = new Float32Array(sr * dur)
@@ -791,6 +791,40 @@ function makeMidiFixture(): Uint8Array {
   return new Uint8Array([...header, ...t0, ...t1, ...t2])
 }
 
+describe('Sheet music piano', () => {
+  /** Build a one-phrase song from notes given as [start, end, midi, velocity]. */
+  const tune = (kind: Song['kind'], ...notes: [number, number, number, number?][]): Song => ({
+    id: 'ring', kind, title: '', artist: '', bpm: 60, duration: 8,
+    phrases: [{ start: 0, end: 8, text: '', notes: notes.map(([start, end, midi, velocity]) => ({ start, end, midi, ...(velocity ? { velocity } : {}) })) }],
+  })
+  const level = (pcm: Float32Array, from: number, to: number) => {
+    const part = pcm.subarray(Math.round(from * musicRate), Math.round(to * musicRate))
+    return Math.sqrt(part.reduce((sum, x) => sum + x * x, 0) / part.length)
+  }
+  const play = (song: Song) => playStudy(song, 0, musicRate)
+
+  it('rings on after each sheet music note, while exercises and melody guides stay dry', () => {
+    // A key held down gives the string's own decay to compare with.
+    const held = play(tune('demo', [0, 6, 60])), score = play(tune('score', [0, 1, 60])), exercise = play(tune('demo', [0, 1, 60]))
+    const ratio = level(score, 1.4, 1.6) / level(held, 1.4, 1.6)
+    assert.ok(ratio > 0.65 && ratio < 0.9, `expected a slow fade below the held note, got ${ratio}`)
+    const guide = playStudy(tune('score', [0, 1, 60]), 0, musicRate, false)
+    for (const dry of [exercise, guide]) assert.ok(level(dry, 1.4, 1.6) < 0.01 * level(dry, 0.8, 1), 'the note stops')
+  })
+
+  it('stops the ringing when the same key is struck again', () => {
+    const both = play(tune('score', [0, 0.5, 60], [1, 1.5, 60])), second = play(tune('score', [1, 1.5, 60]))
+    const from = Math.round(1.3 * musicRate)
+    assert.ok(both.subarray(from, from + musicRate).every((x, i) => Math.abs(x - second[from + i]!) < 0.01))
+  })
+
+  it('plays written stress louder without changing a part that has none', () => {
+    const stressed = play(tune('score', [0, 1, 60, 114], [4, 5, 60, 93], [6, 7, 60, 93]))
+    const ratio = level(stressed, 0, 0.5) / level(stressed, 4, 4.5)
+    assert.ok(ratio > 1.35 && ratio < 1.65, `expected about 1.5, got ${ratio}`)
+  })
+})
+
 describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & MP3 Subsequence DTW', () => {
   it('parses Format-1 MIDI (excluding drums) and compiles both Jianpu and 5-line Staff PDF token scores', () => {
     // 1. MIDI Format-1 parser.
@@ -801,6 +835,7 @@ describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & 
     assert.deepEqual(mid.melody.map((n) => n.midi), [72, 74, 76, 79])
     assert.equal(mid.accompaniment.length, 2, 'expected 2 LH chord notes with GM drum ch 10 excluded')
     assert.deepEqual(mid.accompaniment.map((n) => n.midi), [48, 55])
+    assert.deepEqual([...mid.melody, ...mid.accompaniment].map((n) => n.velocity), [90, 90, 90, 90, 70, 70])
 
     // 2. Jianpu PDF compiler (1=G, 4/4, octave dots, underlines, dashes, ties, chords, repeats, lyrics).
     const jianpuPdf = compilePdfScore({
@@ -824,6 +859,7 @@ describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & 
     assert.equal(jianpuPdf.melody.length, 22, `expected 22 unfolded Jianpu notes, got ${jianpuPdf.melody.length}`)
     // Key G (tonic G4 = 67): degree 6 = E5 (76), degree 5 = D5 (74), degree 3 = B4 (71).
     assert.equal(jianpuPdf.melody[0]!.midi, 76)
+    assert.deepEqual(jianpuPdf.melody.slice(0, 8).map((n) => n.velocity), [114, 114, 93, 93, 104, 104, 93, 93])
     assert.equal(jianpuPdf.melody[3]!.midi, 74)
     assert.equal(jianpuPdf.melody[8]!.midi, 71)
     assert.ok(jianpuPdf.accompaniment.length >= 8, 'expected LH chord tones compiled')
@@ -889,6 +925,9 @@ describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & 
     assert.deepEqual(parsed.meter, [4, 4])
     assert.equal(parsed.melody.length, 564)
     assert.equal(parsed.accompaniment.length, 620)
+    // This file stores no loudness, so notes take the stress of their beat. The deepest bass falls on beats 1 and 3.
+    const bass = parsed.accompaniment.filter((n) => parsed.accompaniment.every((m) => Math.abs(m.start - n.start) > 1.5 || m.midi >= n.midi))
+    assert.ok(bass.length > 100 && bass.every((n) => n.velocity === 114 || n.velocity === 104))
     assert.ok(Math.abs(parsed.duration - 200.12) <= 0.25, `unexpected EOP duration ${parsed.duration}`)
 
     // Strictly monophonic RH in [62, 79] (D4..G5) and LH in [36, 64] (C2..E4).

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { accompaniment, addMelody, blockSize, splitBacking } from '../src/backing'
 import { findActivePhraseIndex, hasQuickSubdivision, lyricProgress, phraseSubdivisions } from '../src/Karaoke'
-import { verifiedAutoOffset, withVocalCues } from '../src/lyrics'
+import type { Entry } from '../src/lesson'
+import { audioOffset, autoOffset, syncLyrics, vocalOffset, withVocalCues } from '../src/lyrics'
 import type { Phrase, Song } from '../src/types'
 
 describe('backing audio helpers', () => {
@@ -301,23 +302,46 @@ describe('karaoke lyric timing', () => {
     assert.ok(phraseSubdivisions(steady, 136).every(r => r.sub === 0))
   })
 
-  it('only returns a non-zero verifiedAutoOffset when a shifted 6+ line recording clearly beats zero offset', () => {
+  it('moves late catalog lyrics onto the singing only when one shift clearly fits the separated vocals', () => {
     const sr = 16000
-    const lines = Array.from({ length: 6 }, (_, i) => ({ start: 0.5 + i * 2.0, text: `Line number ${i + 1}` }))
-    const makeTrack = (shift: number) => {
-      const pcm = new Float32Array(sr * 18)
-      for (const l of lines) {
-        const s0 = Math.round((l.start + shift) * sr), s1 = Math.round((l.start + shift + 1.1) * sr)
-        for (let i = s0; i < s1 && i < pcm.length; i++) {
-          const t = i / sr
-          pcm[i] = 0.3 * (Math.sin(2 * Math.PI * 440 * t) + 0.45 * Math.sin(2 * Math.PI * 880 * t))
-        }
-      }
+    // First lines of a real recording whose catalog times were shifted by mistake.
+    const sung = [12.77, 19.55, 25.49, 32.18, 39.94, 46.46, 52.1, 59.07]
+    /** Vocal stem with a long rest before each line and a short breath inside it. */
+    const sing = (starts: number[]) => {
+      const pcm = new Float32Array(sr * 70)
+      for (const start of starts) for (const [a, b] of [[0, 1.6], [1.9, 4]] as const)
+        for (let i = Math.round((start + a) * sr); i < (start + b) * sr; i++) pcm[i] = 0.3 * Math.sin(2 * Math.PI * 440 * i / sr)
       return pcm
     }
-    const shifted = verifiedAutoOffset(makeTrack(2.2), lines, sr)
-    assert.ok(Math.abs(shifted - 2.2) <= 0.15, `expected verified shift near +2.2s, got ${shifted}`)
-    assert.equal(verifiedAutoOffset(makeTrack(0), lines, sr), 0)
-    assert.equal(verifiedAutoOffset(new Float32Array(sr * 18), lines, sr), 0)
+    const at = (starts: number[], shift: number) => starts.map((start, i) => ({
+      start: start + shift, end: (starts[i + 1] ?? start + 6) + shift, text: `Line number ${i + 1}`,
+    }))
+    const vocal = sing(sung)
+    for (const shift of [-2, 0, 2.75]) {
+      const found = vocalOffset(vocal, at(sung, shift))
+      assert.ok(found !== undefined && Math.abs(found + shift) <= 0.1, `planted ${shift}, got ${found}`)
+    }
+    assert.equal(vocalOffset(new Float32Array(sr * 70), at(sung, 0)), undefined)
+    // Evenly spaced lines fit almost as well one line later, so no shift is certain.
+    const even = Array.from({ length: 8 }, (_, i) => 5 + i * 4.5)
+    assert.equal(vocalOffset(sing(even), at(even, 2)), undefined)
+    assert.equal(audioOffset(sing(even), at(even, 2), sing(even)), autoOffset(sing(even), at(even, 2)), 'Sync to audio still suggests a shift')
+    assert.equal(audioOffset(vocal, at(sung, 2.75), vocal), vocalOffset(vocal, at(sung, 2.75)))
+
+    const entry: Entry = {
+      song: { id: 'x', kind: 'file', title: 'x', artist: '', bpm: 78, duration: 70,
+        guide: sung.map((start) => ({ start, end: start + 1.6, midi: 65 })),
+        phrases: at(sung, 2.75).map((l) => ({ ...l, notes: [] })) },
+      history: [], method: 'score', lyrics: { source: 'LRCLIB', timing: 'line' },
+    }
+    const synced = syncLyrics(entry, vocal)
+    synced.song.phrases.forEach((p, i) => {
+      assert.ok(Math.abs(p.start - sung[i]!) <= 0.1, `line ${i} at ${p.start}, sung at ${sung[i]}`)
+      assert.equal(p.notes.length, 1)
+    })
+    assert.equal(synced.mapRevision, 1)
+    assert.equal(syncLyrics(synced, vocal), synced, 'lyrics are checked only once')
+    const manual: Entry = { ...entry, lyrics: { source: 'Manual', timing: 'line' } }
+    assert.equal(syncLyrics(manual, vocal), manual, 'timing the singer entered stays as it is')
   })
 })

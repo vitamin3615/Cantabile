@@ -6,7 +6,7 @@ import type { Entry } from './lesson'
 import type { Lesson, LyricHit, LyricInfo, ParsedScore, Point, Song, Stereo } from './types'
 import { inferSong } from './lyricMatch'
 import { fileInfo, lookup } from './songInfo'
-import { applyScore, autoOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, verifiedAutoOffset, withGuide } from './lyrics'
+import { applyScore, audioOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, withGuide } from './lyrics'
 import type { Settings } from './bridge'
 import { Video } from './Video'
 import { decode, listen, scan } from './audio'
@@ -264,12 +264,7 @@ export function ImportSong({config,add,openSettings}: {
         }
       } else if (match) {
         try {
-          let shift=0
-          if (pcm && match.timing==='line' && isTimed(match.lyrics)) {
-            try { shift=verifiedAutoOffset(pcm,readLrc(match.lyrics,song.duration)) } catch {}
-          }
-          try { song.phrases=fromHit(song,match,shift) }
-          catch { song.phrases=fromHit(song,match,0) }
+          song.phrases=fromHit(song,match)
           source={source:'LRCLIB',timing:timing(song.phrases,match.timing!=='plain')}
         } catch { notice='The matched timing does not fit this recording. Try another version.';choose=true }
       }
@@ -363,7 +358,7 @@ export function ImportSong({config,add,openSettings}: {
 }
 
 /** Edit the song tempo and time-coded lyric lines, preserving the original recorded reference. */
-export function EditLyrics({song,pcm,save}: {song:Song; pcm?:Float32Array; save:(s:Song,edited?:LyricInfo)=>void}) {
+export function EditLyrics({song,pcm,vocal,save}: {song:Song; pcm?:Float32Array; vocal?:Float32Array; save:(s:Song,edited?:LyricInfo)=>void}) {
   const [text,setText] = useState(asLrc(song))
   const [error,setError] = useState('')
   const [bpm,setBpm] = useState(song.bpm)
@@ -400,7 +395,7 @@ export function EditLyrics({song,pcm,save}: {song:Song; pcm?:Float32Array; save:
     <label className="field">One phrase per line<textarea aria-label="Timed lyrics" rows={10} value={text} onChange={e=>setText(e.target.value)}/></label>
     <small>Use [mm:ss.xx] to set each start. Plain text keeps existing timings for the same line count. Other counts use an estimate.</small>
     <Offset seconds={offset} set={setOffset} onSync={pcm && isTimed(text) ? ()=>{
-      try { setOffset(autoOffset(pcm,readLrc(text,song.duration))); setError('') }
+      try { setOffset(audioOffset(pcm,readLrc(text,song.duration),vocal)); setError('') }
       catch(e) { setError(message(e)) }
     } : undefined}/>
     <small>Changing the guide notes or line times starts new line scores. Older takes stay in Progress.</small>

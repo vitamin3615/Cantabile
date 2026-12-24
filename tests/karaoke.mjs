@@ -165,6 +165,7 @@ try {
   await page.reload()
   await click('Library')
   await page.locator('.pick').last().click()
+  await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
   await click('Karaoke')
   await page.locator('.performance button[aria-pressed=true]').filter({hasText:'My instrumental'}).waitFor()
   await click('Exit karaoke')

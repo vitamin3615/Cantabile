@@ -7,8 +7,9 @@ import assert from 'node:assert/strict'
 import { sampleRate, wav } from '../src/lesson.ts'
 import { readEop } from '../src/score.ts'
 
-/** Build a valid minimal .eop binary score if the local Temp fixture is absent. */
+/** Build a valid minimal .eop binary score with a title in one language. */
 function makeSyntheticEop() {
+  const keymapAt = 52 + 388
   const keymapBytes = 32 + 4 * 42
   const notes = [
     { start: 0.4, end: 1.0, code: 71 }, // RH B4 (71)
@@ -25,13 +26,14 @@ function makeSyntheticEop() {
   events.sort((a, b) => a.t - b.t)
   events.push({ t: 3600, st: 0, code: 0 })
   const eventBytes = events.length * 16
-  const plain = new Uint8Array(828 + keymapBytes + eventBytes)
+  const plain = new Uint8Array(keymapAt + keymapBytes + eventBytes)
   const view = new DataView(plain.buffer)
   for (let i = 0; i < 13; i++) plain[i] = 'EveryonePiano'.charCodeAt(i)
   view.setUint32(16, 201, true)
   view.setUint32(20, 4, true)
   view.setUint32(24, 4, true)
   view.setUint32(28, 76, true)
+  view.setUint32(32, 1, true)
   view.setUint32(40, keymapBytes, true)
   view.setUint32(44, eventBytes, true)
   const title = 'Test Score'
@@ -43,7 +45,7 @@ function makeSyntheticEop() {
     { code: 46, hand: 1, midi: 52 },
   ]
   keys.forEach((k, idx) => {
-    const o = 860 + idx * 42
+    const o = keymapAt + 32 + idx * 42
     view.setUint32(o, 10, true)
     view.setUint32(o + 4, k.code, true)
     view.setUint32(o + 8, k.hand, true)
@@ -51,7 +53,7 @@ function makeSyntheticEop() {
     plain[o + 33] = 0
     plain[o + 34] = k.midi
   })
-  const evStart = 828 + keymapBytes
+  const evStart = keymapAt + keymapBytes
   events.forEach((e, idx) => {
     const o = evStart + idx * 16
     view.setFloat64(o, e.t, true)
@@ -172,7 +174,6 @@ try {
 
   // Verify score songs can be deleted from Library (unlike built-in demo).
   const scoreTitle = await page.locator('.track h1').textContent()
-  await click('Library')
   await page.getByRole('button', { name: 'Remove ' + scoreTitle, exact: true }).click()
   await click('Remove from library')
   await page.locator('dialog').waitFor({ state: 'detached' })
@@ -202,8 +203,8 @@ try {
   }, samples)
   await seedVocals(Array.from(new Int16Array(sungWav.slice(44).buffer)))
   await page.reload()
-  await click('Library')
   await page.locator('.pick').last().click()
+  await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('library')).at(-1).vocalRefined)
   /** Read the saved guide pitches of the last library song. */
   const guidePitches = () => page.evaluate(() => {
@@ -253,8 +254,8 @@ try {
     await page.getByRole('button', { name: 'Sheet music waiting for vocals', exact: true }).waitFor()
     await seedVocals(stem)
     await page.reload()
-    await click('Library')
     await page.locator('.pick').last().click()
+    await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
   }
   const sungStem = Array.from(new Int16Array(sungWav.slice(44).buffer))
   await importWithSheet(sungStem)
@@ -301,8 +302,8 @@ try {
   await page.reload()
   const skip = page.getByRole('button', { name: 'Skip for now', exact: true })
   if (await skip.count()) await skip.click()
-  await click('Library')
   await page.locator('.pick').last().click()
+  await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
   await click('Full song')
   await page.locator('input[aria-label=Seek]').fill('20')
   await page.getByText('Instrumental · melody continues at 0:40', { exact: true }).waitFor()
@@ -310,8 +311,33 @@ try {
   await page.getByText(/^Instrumental · /).waitFor({ state: 'detached' })
   // Two quick syllables both keep their label under the bar.
   await page.waitForFunction(() => [...document.querySelectorAll('.cantabile-stage__bar-word')].map((e) => e.textContent).join('') === '讓我')
+
+  // 6. Catalog lyrics that are 2.75 s late move back onto the singing once the vocals are separated.
+  const sungLines = [1.2, 5.9, 11.8, 15.1, 21.6, 27.4, 31]
+  await page.evaluate((starts) => {
+    const library = JSON.parse(localStorage.getItem('library')), entry = library.at(-1)
+    entry.song.duration = 40
+    entry.song.guide = starts.map((start) => ({ start, end: start + 2, midi: 62 }))
+    entry.song.phrases = starts.map((start, i) => ({ start: start + 2.75, end: (starts[i + 1] ?? 35) + 2.75, text: '讓我', notes: [] }))
+    entry.lyrics = { source: 'LRCLIB', timing: 'line' }
+    entry.method = 'score'
+    localStorage.setItem('library', JSON.stringify(library))
+  }, sungLines)
+  const lateStem = new Int16Array(40 * sampleRate)
+  for (const start of sungLines) for (let i = 0; i < 2 * sampleRate; i++) lateStem[Math.round(start * sampleRate) + i] = 9000 * Math.sin(2 * Math.PI * 294 * i / sampleRate)
+  await seedVocals(Array.from(lateStem))
+  await page.reload()
+  if (await skip.count()) await skip.click()
+  await page.locator('.pick').last().click()
+  await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('library')).at(-1).lyrics.synced)
+  const synced = await page.evaluate(() => JSON.parse(localStorage.getItem('library')).at(-1).song.phrases)
+  synced.forEach((p, i) => {
+    assert(Math.abs(p.start - sungLines[i]) <= 0.1, `line ${i} at ${p.start}, sung at ${sungLines[i]}`)
+    assert.equal(p.notes.length, 1)
+  })
   assert.deepEqual(errors, [])
-  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice).')
+  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice, late lyrics).')
 } finally {
   await app.close()
 }

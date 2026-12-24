@@ -1,4 +1,5 @@
-export interface Note { start: number; end: number; midi: number }
+// velocity is the written loudness (1-127) of a sheet music note.
+export interface Note { start: number; end: number; midi: number; velocity?: number }
 export interface Phrase { start: number; end: number; text: string; notes: Note[]; words?: LyricWord[]; cues?: LyricWord[]; singEnd?: number }
 export interface LyricQuery { title:string; artist:string; duration:number }
 export interface LyricCandidate {
@@ -8,7 +9,8 @@ export interface LyricCandidate {
 export interface LyricWord { start:number; end:number; text:string }
 export interface LyricLine { start:number; end?:number; text:string; words?:LyricWord[] }
 export interface LyricHit extends LyricCandidate { lyrics:string; lines?:LyricLine[] }
-export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'; timing:'word'|'line'|'estimated' }
+export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'; timing:'word'|'line'|'estimated'; synced?:boolean }
+export interface LineMark { line:number; time:number }
 export interface LineResult { index:number; pitch:number|null; timing:number|null; coverage:number }
 export interface Lesson { title: string; artist: string; bpm: number; phrases: Phrase[]; duration?: number }
 export interface ScoreInfo {

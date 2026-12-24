@@ -2,8 +2,8 @@ import '@fontsource-variable/dm-sans/index.css'
 import '@fontsource-variable/newsreader/index.css'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AudioLines, BookOpen, ChartNoAxesColumn, ChevronRight, CircleAlert, Headphones, ListMusic, LoaderCircle,
-  Mic, MicVocal, Music2, PencilLine, Piano, Plus, Search, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
+import { AudioLines, ChartNoAxesColumn, ChevronRight, CircleAlert, Headphones, ListMusic, LoaderCircle,
+  Mic, MicVocal, Music2, PanelLeft, PencilLine, Piano, Plus, Search, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
 import { demo, noteComparisonStereo, playStudy, playStudyStereo, prompts, warmup } from './demo'
 import { EditLyrics, ImportSong, Modal, Preferences, SheetMusicDialog, message } from './Dialogs'
 import { FindLyrics } from './FindLyrics'
@@ -11,14 +11,14 @@ import { Performance } from './Performance'
 import { LyricsPanel, lineScore } from './LyricsPanel'
 import { findActivePhraseIndex } from './Karaoke'
 import { lineHistory, lineProgress } from './lineProgress'
-import { applyScore, mapLines, remap, withGuide, withVocalCues } from './lyrics'
+import { applyScore, mapLines, remap, retime, snapToVoice, syncLyrics, timing, voiceRises, withGuide, withVocalCues } from './lyrics'
 import { alignScore } from './score'
 import { Video } from './Video'
 import type { VideoCommand, VideoState } from './Video'
 import { clock, media, modes, readLibrary, sampleRate, span, wav } from './lesson'
 import type { Entry } from './lesson'
 import type { Settings } from './bridge'
-import type { Attempt, Clip, Lesson, LineResult, Metrics, Mode, ParsedScore, Point, Song, Stereo, VoiceSettings } from './types'
+import type { Attempt, Clip, Lesson, LineMark, LineResult, Metrics, Mode, ParsedScore, Point, Song, Stereo, VoiceSettings } from './types'
 import { cancelBacking, ensureBacking, getSeparationSnapshot, recoverVocalPcm, subscribeSeparation } from './performanceAudio'
 import { decodeMusic, listen, monoAt, record, scan } from './audio'
 import { musicRate } from './backing'
@@ -26,7 +26,7 @@ import { shiftAudio } from './shift'
 import { advise, analyze, formatTime } from './analysis'
 import { VoiceSetup } from './VoiceSetup'
 import { PracticeKey, keyLabel, practiceLesson, useReference } from './PracticeKey'
-import { practiceTip } from './fit'
+import { practiceTip, transpose } from './fit'
 import Stage from './Stage'
 import type { StagePhase } from './Stage'
 import './app.css'
@@ -34,7 +34,9 @@ import './lyrics.css'
 
 const study = playStudy()
 const studyStereo = playStudyStereo()
-const pages = { Studio:AudioLines, Library:BookOpen, Progress:ChartNoAxesColumn }
+const pages = { Studio:AudioLines, Progress:ChartNoAxesColumn }
+// Narrower windows keep their width for the melody, so the library opens over it instead of beside it.
+const wide = window.matchMedia('(min-width:1200px)')
 type Page = keyof typeof pages
 type Dialog = 'Add song'|'Settings'|'Find lyrics'|'Edit lyrics & tempo'|'Remove song'|'Voice setup'|'Sheet music'
 type Take = { attempt: Attempt; pcm: Float32Array; rate: number; points: Point[] }
@@ -65,11 +67,12 @@ function LibraryProgress({entry,voice}:{entry:Entry;voice:VoiceSettings}) {
   const {song,shift,octave,drill}=practiceLesson(entry.song,entry.shift,voice)
   const count=song.phrases.length
   const {practiced}=lineProgress(count,lineHistory(entry,drill??shift))
-  return <div className="library-progress push">
-    <span>{practiced} of {count} lines practiced</span>
-    <small>{drill||keyLabel(shift,octave)} · {entry.history.length} {entry.history.length===1?'take':'takes'} total</small>
-  </div>
+  return <small className="library-progress" title={(drill||keyLabel(shift,octave))+' · '+entry.history.length+(entry.history.length===1?' take':' takes')+' total'}>
+    {practiced} of {count} lines practiced</small>
 }
+
+/** Open the song list at the start only when there is room beside the studio and the user has not hidden it. */
+function showLibrary() {return wide.matches && localStorage.getItem('libraryPanel')!=='off'}
 
 /** Manage the local song library, settings and practice history across studio sessions. */
 function App() {
@@ -86,6 +89,8 @@ function App() {
   const [error,setError] = useState('')
   const [revision,reload] = useState(0)
   const [notice,setNotice] = useState('')
+  const [libraryOpen,setLibraryOpen] = useState(showLibrary)
+  const [opening,setOpening] = useState<string>()
   const vocalCache = useRef(new Map<string, Float32Array>())
   const openSeq = useRef(0)
   const refineSeq = useRef(new Map<string, number>())
@@ -94,6 +99,11 @@ function App() {
   const entry = entries.find(e=>e.song.id===current)!
   const attempts = entries.flatMap(e=>e.history.map(a=>({song:e.song,earlier:(a.mapRevision??0)!==(e.mapRevision??0),...a}))).sort((a,b)=>b.at-a.at)
   useEffect(()=>{void window.studio.status().then(setConfig)},[])
+  useEffect(()=>{
+    const update=()=>setLibraryOpen(showLibrary())
+    wide.addEventListener('change',update)
+    return ()=>wide.removeEventListener('change',update)
+  },[])
   useEffect(()=>{
     try {
       const stored=entries.map(e=>e.song.phrases.some(p=>p.cues)
@@ -128,7 +138,10 @@ function App() {
   /** Refine a locally estimated melody guide and sub-line vocal cues from isolated vocals with monotonic ordering. */
   async function refineGuide(id:string, title:string, raw:Float32Array, vocalPcm:Float32Array, coveredSec?:number) {
     const targetCover=coveredSec ?? Infinity
-    if (coveredSec===undefined) void matchScore(id,vocalPcm)
+    if (coveredSec===undefined) {
+      setEntries(old=>old.map(e=>e.song.id===id ? syncLyrics(e,vocalPcm) : e))
+      void matchScore(id,vocalPcm)
+    }
     if ((refineSeq.current.get(id) ?? 0)>=targetCover) return
     const rawSlice=coveredSec!==undefined ? raw.subarray(0,vocalPcm.length) : raw
     const vocalLevel=rms(vocalPcm)
@@ -208,8 +221,9 @@ function App() {
           if (vocal) { vocalCache.current.set(song.id,vocal); setVocalRev(n=>n+1) }
         }
         if (vocal) void matchScore(song.id,vocal)
-        const synced = withVocalCues(song,vocal ?? audio,!!vocal)
-        if (synced!==song) setEntries(old=>old.map(e=>e.song.id===song.id ? {...e,song:synced} : e))
+        const checked = vocal ? syncLyrics(item,vocal) : item
+        const synced = withVocalCues(checked.song,vocal ?? audio,!!vocal)
+        if (checked!==item || synced!==song) setEntries(old=>old.map(e=>e.song.id===song.id ? {...e,song:synced,lyrics:checked.lyrics,mapRevision:checked.mapRevision} : e))
         if (!vocal) {
           void recoverVocalPcm(song.id,audio).then(recovered=>{
             if (recovered) void refineGuide(song.id,song.title,audio,recovered)
@@ -228,6 +242,22 @@ function App() {
       reload(n=>n+1)
       if (song.kind==='file' && audio) startSeparation(song,audio)
     } catch(e) { if (ticket===openSeq.current) setError(message(e)) }
+  }
+  /** Show or hide the song list, remembering the choice when it sits beside the studio. */
+  function toggleLibrary() {
+    if (wide.matches) localStorage.setItem('libraryPanel',libraryOpen?'off':'on')
+    setLibraryOpen(!libraryOpen)
+  }
+  /** Practice a song from the list, marking it while it loads. Choosing the open song again keeps its take and position. */
+  async function pick(item:Entry) {
+    const id=item.song.id
+    if (id===current) setPage('Studio')
+    else {
+      setOpening(id)
+      await open(item)
+      setOpening(old=>old===id ? undefined : old)
+    }
+    if (!wide.matches) setLibraryOpen(false)
   }
   /** Append one completed practice attempt by song ID without overwriting concurrent guide refinements. */
   function appendAttempt(id:string, attempt:Attempt) {
@@ -270,8 +300,11 @@ function App() {
     setDialog(undefined)
   }
   return <>
-    <header className="top"><div className="wrap row spread">
-      <button className="brand" onClick={()=>setPage('Studio')}><img src="./mark.svg" width="35" alt=""/>Cantabile</button>
+    <header className="top"><div className="row spread">
+      <div className="row">
+        <button className="library-toggle" aria-expanded={libraryOpen} title={libraryOpen?'Hide songs':'Show songs'} onClick={toggleLibrary}><PanelLeft/>Library</button>
+        <button className="brand" onClick={()=>setPage('Studio')}><img src="./mark.svg" width="35" alt=""/>Cantabile</button>
+      </div>
       <nav>{(Object.keys(pages) as Page[]).map(p=>{
         const Icon=pages[p]
         return <button key={p} aria-current={page===p?'page':undefined} onClick={()=>setPage(p)}><Icon/>{p}</button>
@@ -283,21 +316,21 @@ function App() {
         <button className="ink" onClick={()=>setDialog('Add song')}><Plus/>Add song</button>
       </div>
     </div></header>
+    <div className="shell">
+    {libraryOpen && <aside className="library-panel" aria-label="Songs">{entries.map(item=>
+      <div className="library" key={item.song.id}>
+        <button className="pick" aria-current={item.song.id===current?'true':undefined} aria-busy={item.song.id===opening} title={item.song.title} onClick={()=>pick(item)}>
+          <span className={'art '+(item.song.id===warmup.id?'warmup':item.song.kind)}>{item.song.id===opening?<LoaderCircle className="spin"/>:<Music2/>}</span>
+          <span className="pick-text"><b>{item.song.title}</b><small>{item.song.artist || 'Local recording'} · {clock(item.song.duration)}</small>
+            <LibraryProgress entry={item} voice={voice}/></span>
+        </button>
+        {item.song.kind!=='demo' && <button className="icon" title="Remove song" aria-label={'Remove '+item.song.title} onClick={()=>{setRemoving(item);setDialog('Remove song')}}><Trash2/></button>}
+      </div>)}</aside>}
     <main className="wrap">
       {error && <div role="alert" className="warning">{error}<button onClick={()=>setError('')}><X/></button></div>}
       {page==='Studio' && <Studio key={current+revision} entry={entry} pcm={pcm} stereo={stereo} vocal={vocalRev>=0 ? vocalCache.current.get(entry.song.id) : undefined} ai={config.enabled}
         update={change} addAttempt={appendAttempt} voice={voice} show={setDialog} blocked={!!dialog} notice={notice}
         onVocalGuide={entry.song.kind==='file' && pcm ? (vocalPcm,coveredSec)=>refineGuide(entry.song.id,entry.song.title,pcm,vocalPcm,coveredSec) : undefined}/>}
-      {page==='Library' && <section className="browse"><h1>Your library</h1>
-        <div className="panel">{entries.map(item=><div className="library row" key={item.song.id}>
-          <button className="pick row" onClick={()=>open(item)}>
-            <span className={'art '+(item.song.id===warmup.id?'warmup':item.song.kind)}><Music2/></span>
-            <div><h3>{item.song.title}</h3><small>{item.song.artist || 'Local recording'} · {item.song.phrases.length} phrases · {clock(item.song.duration)}</small></div>
-            <LibraryProgress entry={item} voice={voice}/><ChevronRight/>
-          </button>
-          {item.song.kind!=='demo' && <button className="icon" aria-label={'Remove '+item.song.title} onClick={()=>{setRemoving(item);setDialog('Remove song')}}><Trash2/></button>}
-        </div>)}</div>
-      </section>}
       {page==='Progress' && <section className="browse"><h1>Practice history</h1>
         {attempts.length===0 ? <div className="panel empty"><ChartNoAxesColumn size={40}/><h2>Ready for your first take?</h2>
           <p>Sing a phrase to track pitch, timing and feedback here.</p><button className="primary" onClick={()=>setPage('Studio')}>Open studio</button></div> :
@@ -311,7 +344,7 @@ function App() {
               <small>{line.coverage<10?'Not enough voice':lineScore(line)}</small></div>)}</div>}
         </details>)}</div>}
       </section>}
-    </main>
+    </main></div>
     {dialog && <Modal title={dialog} close={dismiss}>
       {dialog==='Voice setup' && <VoiceSetup settings={voice} save={saveVoice} close={dismiss}/>}
       {dialog==='Settings' && <Preferences config={config} save={s=>{setConfig(s);setDialog(undefined)}}/>}
@@ -345,8 +378,8 @@ function App() {
             }).catch(() => {})
           }
         }}/>}
-      {dialog==='Find lyrics' && <FindLyrics entry={entry} pcm={vocalCache.current.get(entry.song.id) ?? pcm} ai={config.enabled} save={saveLyrics}/>}
-      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} pcm={vocalCache.current.get(entry.song.id) ?? pcm} save={(song,edited)=>{
+      {dialog==='Find lyrics' && <FindLyrics entry={entry} pcm={vocalCache.current.get(entry.song.id) ?? pcm} vocal={vocalCache.current.get(entry.song.id)} ai={config.enabled} save={saveLyrics}/>}
+      {dialog==='Edit lyrics & tempo' && <EditLyrics song={entry.song} pcm={vocalCache.current.get(entry.song.id) ?? pcm} vocal={vocalCache.current.get(entry.song.id)} save={(song,edited)=>{
         const notesEdited=song.phrases.length===entry.song.phrases.length &&
           song.phrases.some((p,i)=>p.notes.length===entry.song.phrases[i]?.notes.length &&
             p.notes.some((n,j)=>n.midi!==entry.song.phrases[i]!.notes[j]!.midi))
@@ -367,7 +400,18 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
 }) {
   const [keyOpen,setKeyOpen] = useState(false)
   const [performing,setPerforming] = useState(false)
-  const {shift,octave,song,drill} = useMemo(()=>practiceLesson(entry.song,entry.shift,voice),[entry.song,entry.shift,voice])
+  const lesson = useMemo(()=>practiceLesson(entry.song,entry.shift,voice),[entry.song,entry.shift,voice])
+  const {shift,octave,drill} = lesson
+  // Line starts marked by ear while fixing the lyric timing. The saved song changes only when the singer saves them.
+  const [marks,setMarks] = useState<LineMark[]>()
+  const fixing = !!marks
+  const moved = useMemo(()=>{
+    if (!marks?.length) return
+    try {return withVocalCues(retime(entry.song,marks),vocal ?? raw,!!vocal)}
+    catch { /* Marks checked against earlier line times can stop fitting when separation updates the saved song. */ }
+  },[entry.song,marks,vocal,raw])
+  const song = useMemo(()=>moved ? transpose(moved,shift+octave) : lesson.song,[moved,lesson])
+  const rises = useMemo(()=>fixing && vocal ? voiceRises(vocal,.4) : [],[fixing,vocal])
   const practiceKey=drill ?? shift
   const {audio,preparing,problem} = useReference(song,raw,stereo,shift)
   const history = useMemo(()=>lineHistory(entry,practiceKey),[entry,practiceKey])
@@ -465,12 +509,12 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
     if(locked) return
     halt();setTime(Math.max(start,Math.min(end,t)))
   }
-  /** Play the reference from the cursor or replay a take in its original practice range. */
-  function play(replay=false) {
-    if (playing) {halt();return}
+  /** Play the reference from the cursor, from a given time to the end of the song, or replay a take in its original practice range. */
+  function play(replay=false, at?:number) {
+    if (playing && at===undefined) {halt();return}
     setError('')
-    let from = time>=end-.05 ? start : time
-    let to = end
+    let from = at ?? (time>=end-.05 ? start : time)
+    let to = at===undefined ? end : song.duration
     if (replay && take) {
       const a=take.attempt
       const range=span(song,a.mode,a.first)
@@ -517,6 +561,32 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
       }
       send({action:'play',start:from,end:to,rate})
     }
+  }
+  /** Play the whole song so the singer can mark line starts by ear, continuing from the current position. */
+  function startFix() {
+    setMarks([]);setTake(undefined)
+    if (phase==='listening' && mode==='full') return
+    choose('full',0)
+    play(false,Math.max(0,time-2))
+  }
+  /** Mark a line as starting now. While paused, play from just before it instead, so that it can be heard first. */
+  function mark(line:number) {
+    if (!playing) {play(false,Math.max(0,song.phrases[line].start-5));return}
+    // People click about 0.2 s after they hear a line begin.
+    addMark({line,time:snapToVoice(Math.max(0,time-.2*rate),rises)})
+  }
+  /** Keep a new mark only if every line still fits on the recording. */
+  function addMark(next:LineMark) {
+    const list=[...marks!,next]
+    try {retime(entry.song,list);setMarks(list);setError('')}
+    catch {setError('Line '+(next.line+1)+' cannot start there. The other lines would not fit.')}
+  }
+  /** Save the marked timing and keep the singer at the current position. */
+  function saveFix() {
+    halt()
+    if (moved) update(remap(entry,moved,{source:entry.lyrics?.source ?? 'Manual',
+      timing:timing(moved.phrases,entry.lyrics?.timing!=='estimated'),synced:true}))
+    setMarks(undefined)
   }
   /** Score a finished recording locally, then ask the enabled model to listen before choosing the next exercise. */
   async function assess(samples:Float32Array) {
@@ -593,19 +663,19 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
         <div><h1 title={song.title}>{song.title}</h1>
           <div className="meta">{song.artist || 'Local recording'}<i/>{clock(song.duration)}<i/>
             {separating!==undefined ? <span role="status">Preparing backing · {Math.round(separating*100)}%</span> : guideLabel[entry.method]}
-            {song.kind==='file' && <button className="text" disabled={locked} onClick={()=>show('Sheet music')}>{entry.pendingScore?'Sheet music waiting for vocals':entry.method==='score'?'Change sheet music':'Use sheet music'}</button>}
+            {song.kind==='file' && <button className="text" disabled={locked||fixing} onClick={()=>show('Sheet music')}>{entry.pendingScore?'Sheet music waiting for vocals':entry.method==='score'?'Change sheet music':'Use sheet music'}</button>}
           </div>
         </div>
       </div>
       <div className="row options">
-        <button className="key-button" title="Choose the practice key" aria-label="Practice key" disabled={locked} onClick={()=>{
+        <button className="key-button" title="Choose the practice key" aria-label="Practice key" disabled={locked||fixing} onClick={()=>{
           halt();if(video) send({action:'pause'});setKeyOpen(true)
         }}><Piano/>{drill?'My warm-up':(entry.shift===undefined && voice.profile && voice.autoFit && mapped?'My key':'Key')+' · '+keyLabel(shift,octave)}</button>
         <div className="segments" aria-label="Practice mode">
-        {(Object.keys(modes) as Mode[]).map(m=><button key={m} aria-pressed={m===mode} disabled={locked}
+        {(Object.keys(modes) as Mode[]).map(m=><button key={m} aria-pressed={m===mode} disabled={locked||fixing}
           onClick={()=>choose(m,m==='full'?0:current)}>{modes[m]}</button>)}
         </div>
-        <button className="karaoke-button" disabled={locked} title="Sing the whole song without recording" onClick={()=>{
+        <button className="karaoke-button" disabled={locked||fixing} title="Sing the whole song without recording" onClick={()=>{
           halt();if (video) {send({action:'pause'});setReady(false)}
           setPerforming(true)
         }}><MicVocal/>Karaoke</button>
@@ -636,7 +706,7 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
               <button className="icon" title="Previous phrase" aria-label="Previous phrase" disabled={locked || mode==='full'||first===0} onClick={()=>choose(mode,mode==='section'?first-3:first-1)}><SkipBack/></button>
               <button className="secondary" onClick={()=>play()} disabled={locked || preparing || (pianoOnly&&!mapped)}>
                 {preparing?<><LoaderCircle className="spin"/>Shifting…</>:playing?<><Square fill="currentColor"/>Stop</>:<><Headphones/>{pianoOnly && mapped?'Hear piano':'Listen'}</>}</button>
-              <button className="primary" disabled={!!busy||preparing||!!comparing} onClick={sing}>
+              <button className="primary" disabled={!!busy||preparing||!!comparing||fixing} onClick={sing}>
                 {recording?<><Square fill="currentColor"/>Cancel</>:<><Mic/>Sing</>}</button>
               <button className="icon" title="Next phrase" aria-label="Next phrase" disabled={locked||mode==='full'||last===song.phrases.length-1} onClick={()=>choose(mode,mode==='section'?last+1:first+1)}><SkipForward/></button>
             </div>
@@ -680,10 +750,10 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
           <Video id={song.videoId} command={command} onState={videoUpdate}/>)}
         <div className="row sideTitle spread">
           <h3 className="row">{review && attempt?<><Mic/>Take review</>:<><ListMusic/>Lyrics</>}</h3>
-          {attempt && <button className="text push" disabled={!!comparing} onClick={()=>setReview(!review)}>{review?'Lyrics':'Review'}</button>}
-          {!review && song.kind!=='demo' && <button className="text find-button" aria-label="Find lyrics" title="Find lyrics" disabled={locked}
+          {attempt && !fixing && <button className="text push" disabled={!!comparing} onClick={()=>setReview(!review)}>{review?'Lyrics':'Review'}</button>}
+          {!review && !fixing && song.kind!=='demo' && <button className="text find-button" aria-label="Find lyrics" title="Find lyrics" disabled={locked}
             onClick={()=>{halt();if(video)send({action:'pause'});show('Find lyrics')}}><Search/>{!attempt && 'Find lyrics'}</button>}
-          {!review && <button className="icon" aria-label="Edit lyrics and tempo" title="Edit lyrics and tempo" disabled={locked} onClick={()=>show('Edit lyrics & tempo')}><PencilLine/></button>}
+          {!review && !fixing && <button className="icon" aria-label="Edit lyrics and tempo" title="Edit lyrics and tempo" disabled={locked} onClick={()=>show('Edit lyrics & tempo')}><PencilLine/></button>}
         </div>
         {review && attempt && plan ? <div className="feedback">
           <small>{attempt.ai?'Gemini':'Local coach'} · {modes[attempt.mode]} {attempt.mode==='full'?'':attempt.first+1} · {attempt.drill ?? keyLabel(attempt.shift ?? 0)}</small>
@@ -706,7 +776,11 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
           <button className="secondary wide" disabled={locked} onClick={()=>choose(attempt.mode,attempt.first,true)}>Practice again</button>
         </div> : <LyricsPanel song={song} info={entry.lyrics} notice={notice} progress={progress}
           current={current} first={first} last={last} time={time} locked={locked} following={playing||recording}
-          select={(i,solo)=>choose(solo||mode==='full'?'phrase':mode,i)}/>}
+          fix={marks && {marks,original:entry.song.phrases,scored:entry.history.length>0,undo:()=>setMarks(marks.slice(0,-1)),
+            nudge:seconds=>{const line=marks.at(-1)?.line ?? 0;addMark({line,time:song.phrases[line].start+seconds})},
+            save:saveFix,cancel:()=>{halt();setMarks(undefined)}}}
+          startFix={(song.kind==='file'||song.kind==='youtube') && song.phrases.some(p=>p.text) && !locked && !preparing && !pianoOnly ? startFix : undefined}
+          select={(i,solo)=>fixing ? mark(i) : choose(solo||mode==='full'?'phrase':mode,i)}/>}
       </aside>
     </div>
   </>

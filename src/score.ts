@@ -5,7 +5,7 @@ const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7
 const CJK_GLOBAL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/g
 const CREDIT_LINE_RE = /^(?:作[词詞曲]|[编編]曲|演唱|歌手|原唱|[制製]作人?|混音|录[音制]|錄[音製]|监制|監製|词|曲|詞)\s*[:：]/i
 const NON_VOCAL_RE = /^(?:[🎵🎶♪♫\s\p{P}]+|\[?\s*(?:instrumental|interlude|intro|outro|solo|music|前奏|间奏|間奏|尾奏|纯音乐|純音樂|伴奏)\s*\]?)$/iu
-const GENERIC_AUTHOR_RE = /^(?:eoper|everyonepiano|unknown|unknown\s+artist|admin|www\.everyonepiano\.com)$/i
+const GENERIC_NAME_RE = /^(?:eoper|eopn|everyonepiano|unknown|unknown\s+artist|admin|www\.everyonepiano\.com)$/i
 // The right score fits far better than its own notes played backwards (0.59-0.84 on real songs, 0.99-1.02 for other songs).
 const MAX_REVERSED_RATIO = 0.92
 const NO_MATCH = 'This sheet music does not follow the singing in this recording. Check that it is the same song.'
@@ -102,15 +102,24 @@ function lyricUnits(text: string): string[] {
   return out.filter((t) => t.trim().length > 0)
 }
 
+/**
+ * Loudness for a note whose score gives none: the first beat of a bar strongest, then the middle one, as Everyone Piano writes it.
+ * beat counts from the start of a bar, in the beats of the meter.
+ */
+function beatStress(beat: number, meter: [number, number]): number {
+  const at = Math.floor(beat + 0.02) % meter[0]
+  return at === 0 ? 114 : meter[0] > 3 && at === meter[0] / 2 ? 104 : 93
+}
+
 /** Resolve strictly monophonic skyline melody from right-hand notes, moving lower chord tones to accompaniment. */
 function skylineSplit(rhRaw: Note[], lhRaw: Note[]): { melody: Note[]; accompaniment: Note[] } {
   const rh = rhRaw
     .filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end) && Number.isFinite(n.midi) && n.end - n.start >= 0.02)
-    .map((n) => ({ start: roundMs(Math.max(0, n.start)), end: roundMs(Math.max(0, n.end)), midi: Math.round(n.midi) }))
+    .map((n) => ({ ...n, start: roundMs(Math.max(0, n.start)), end: roundMs(Math.max(0, n.end)), midi: Math.round(n.midi) }))
     .sort((a, b) => a.start - b.start || b.midi - a.midi || b.end - a.end)
   const acc: Note[] = lhRaw
     .filter((n) => Number.isFinite(n.start) && Number.isFinite(n.end) && Number.isFinite(n.midi) && n.end - n.start >= 0.02)
-    .map((n) => ({ start: roundMs(Math.max(0, n.start)), end: roundMs(Math.max(0, n.end)), midi: Math.round(n.midi) }))
+    .map((n) => ({ ...n, start: roundMs(Math.max(0, n.start)), end: roundMs(Math.max(0, n.end)), midi: Math.round(n.midi) }))
 
   const melody: Note[] = []
   for (const next of rh) {
@@ -163,8 +172,8 @@ function decodeFixedText(bytes: Uint8Array, encoding: 'gbk' | 'latin1'): string 
 
 /** Resolve title and artist from embedded score metadata with filename fallback (supporting Title-Artist filenames). */
 function resolveMetadata(rawTitle: string, rawArtist: string, fileName: string): { title: string; artist: string } {
-  let title = rawTitle.trim()
-  let artist = GENERIC_AUTHOR_RE.test(rawArtist.trim()) ? '' : rawArtist.trim()
+  let title = GENERIC_NAME_RE.test(rawTitle.trim()) ? '' : rawTitle.trim()
+  let artist = GENERIC_NAME_RE.test(rawArtist.trim()) ? '' : rawArtist.trim()
   const base = fileName.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').trim()
   if (title && !artist && base) {
     const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -172,10 +181,10 @@ function resolveMetadata(rawTitle: string, rawArtist: string, fileName: string):
       .replace(new RegExp(`^${escaped}\\s*[-–—―－_]+\\s*`, 'i'), '')
       .replace(new RegExp(`\\s*[-–—―－_]+\\s*${escaped}$`, 'i'), '')
       .trim()
-    if (stripped && stripped !== base && !GENERIC_AUTHOR_RE.test(stripped)) artist = stripped
+    if (stripped && stripped !== base && !GENERIC_NAME_RE.test(stripped)) artist = stripped
   }
   if (!title || !artist) {
-    const guessed = inferSong(fileName)
+    const guessed = inferSong(base)
     if (!title) title = guessed.title || base || 'Untitled Score'
     if (!artist && guessed.artist && guessed.artist.toLowerCase() !== title.toLowerCase()) artist = guessed.artist
   }
@@ -184,7 +193,7 @@ function resolveMetadata(rawTitle: string, rawArtist: string, fileName: string):
 
 /** Parse an Everyone Piano (.eop) binary score into monophonic RH melody and LH chord accompaniment. */
 export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
-  if (bytes.length < 860) throw new Error('This file is too short to be a valid .eop score.')
+  if (bytes.length < 472) throw new Error('This file is too short to be a valid .eop score.')
   const buf = new Uint8Array(bytes.length)
   for (let i = 0; i < bytes.length; i++) {
     const m = i & 31
@@ -199,20 +208,25 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
   const bpm = clamp(view.getUint32(28, true) || 80, 30, 240)
   const keymapBytes = view.getUint32(40, true)
   const eventBytes = view.getUint32(44, true)
-  if (keymapBytes < 32 || (keymapBytes - 32) % 42 !== 0 || eventBytes < 16 || eventBytes % 16 !== 0 || 828 + keymapBytes + eventBytes > buf.length) {
+  // One 388-byte title block per language follows the fixed header, so the key map starts at a different place in each file.
+  const languages = view.getUint32(32, true)
+  const keymapAt = 52 + languages * 388
+  if (keymapBytes < 32 || (keymapBytes - 32) % 42 !== 0 || eventBytes < 16 || eventBytes % 16 !== 0 || keymapAt + keymapBytes + eventBytes > buf.length) {
     throw new Error('This .eop file has an unsupported layout or is truncated.')
   }
 
-  const zhTitle = decodeFixedText(buf.subarray(696, 760), 'gbk')
-  const zhAuthor = decodeFixedText(buf.subarray(760, 824), 'gbk')
-  const enTitle = decodeFixedText(buf.subarray(308, 372), 'latin1')
-  const enAuthor = decodeFixedText(buf.subarray(372, 436), 'latin1')
-  const { title, artist } = resolveMetadata(zhTitle || enTitle, zhAuthor || enAuthor, fileName)
+  const names = Array.from({ length: languages }, (_, i) => {
+    const o = 52 + i * 388
+    const chinese = view.getUint32(o + 384, true) === 0x0804
+    const encoding = chinese ? 'gbk' : 'latin1'
+    return { chinese, title: decodeFixedText(buf.subarray(o + 256, o + 320), encoding), author: decodeFixedText(buf.subarray(o + 320, o + 384), encoding) }
+  }).sort((a, b) => Number(b.chinese) - Number(a.chinese))
+  const { title, artist } = resolveMetadata(names.find((n) => n.title)?.title ?? '', names.find((n) => n.author)?.author ?? '', fileName)
 
   const keyMap = new Map<number, { hand: number; cmd: number; midi: number }>()
   const keyCount = (keymapBytes - 32) / 42
   for (let i = 0; i < keyCount; i++) {
-    const o = 860 + i * 42
+    const o = keymapAt + 32 + i * 42
     keyMap.set(view.getUint32(o + 4, true), {
       hand: view.getUint32(o + 8, true) === 0 ? 0 : 1,
       cmd: buf[o + 33]!,
@@ -220,9 +234,9 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
     })
   }
 
-  const evStart = 828 + keymapBytes
+  const evStart = keymapAt + keymapBytes
   const evCount = eventBytes / 16
-  const rawEvents: { time: number; status: number; code: number; idx: number }[] = []
+  const rawEvents: { time: number; status: number; code: number; velocity: number; idx: number }[] = []
   let endSec = 0
   for (let i = 0; i < evCount; i++) {
     const o = evStart + i * 16
@@ -236,7 +250,7 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
       break
     }
     if (status === 0x90 || status === 0x80) {
-      rawEvents.push({ time: t, status, code, idx: i })
+      rawEvents.push({ time: t, status, code, velocity: buf[o + 10]!, idx: i })
       if (t > endSec) endSec = t
     }
   }
@@ -244,7 +258,7 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
 
   let transposeShift = 0
   const oct: [number, number] = [0, 0]
-  const held = new Map<number, { start: number; midi: number; hand: number }>()
+  const held = new Map<number, { start: number; midi: number; hand: number; velocity: number }>()
   const rhRaw: Note[] = []
   const lhRaw: Note[] = []
   for (const ev of rawEvents) {
@@ -265,15 +279,15 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
     if (ev.status === 0x90) {
       const prev = held.get(ev.code)
       if (prev && ev.time - prev.start >= 0.02) {
-        ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: ev.time, midi: prev.midi })
+        ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: ev.time, midi: prev.midi, velocity: prev.velocity })
       }
       const midi = clamp(entry.midi + transposeShift + 12 * oct[entry.hand === 0 ? 0 : 1], 21, 108)
-      held.set(ev.code, { start: ev.time, midi, hand: entry.hand })
+      held.set(ev.code, { start: ev.time, midi, hand: entry.hand, velocity: ev.velocity })
     } else {
       const prev = held.get(ev.code)
       if (prev) {
         if (ev.time - prev.start >= 0.02) {
-          ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: ev.time, midi: prev.midi })
+          ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: ev.time, midi: prev.midi, velocity: prev.velocity })
         }
         held.delete(ev.code)
       }
@@ -281,9 +295,11 @@ export function readEop(bytes: Uint8Array, fileName = ''): ParsedScore {
   }
   for (const prev of held.values()) {
     if (endSec - prev.start >= 0.02) {
-      ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: endSec, midi: prev.midi })
+      ;(prev.hand === 0 ? rhRaw : lhRaw).push({ start: prev.start, end: endSec, midi: prev.midi, velocity: prev.velocity })
     }
   }
+  // Older files store no loudness. Their first bar starts 2 s into the file.
+  for (const n of [...rhRaw, ...lhRaw]) n.velocity ||= beatStress((n.start - 2) * (bpm / 60) * (timeDen / 4), [timeNum, timeDen])
   const { melody, accompaniment } = skylineSplit(rhRaw, lhRaw)
   if (!melody.length) throw new Error('No playable melody notes were found in this .eop file.')
   const lastEnd = Math.max(
@@ -312,7 +328,7 @@ export function readMidi(bytes: Uint8Array, fileName = ''): ParsedScore {
   const tempos: { tick: number; usPerQuarter: number }[] = [{ tick: 0, usPerQuarter: 500000 }]
   let meter: [number, number] = [4, 4]
   let metaTitle = ''
-  const tracks: { name: string; notes: { startTick: number; endTick: number; midi: number }[] }[] = []
+  const tracks: { name: string; notes: { startTick: number; endTick: number; midi: number; velocity: number }[] }[] = []
 
   const readVlq = (limit: number): number => {
     let val = 0
@@ -333,8 +349,8 @@ export function readMidi(bytes: Uint8Array, fileName = ''): ParsedScore {
     let tick = 0
     let running = 0
     let name = ''
-    const active = new Map<number, number[]>()
-    const notes: { startTick: number; endTick: number; midi: number }[] = []
+    const active = new Map<number, { startTick: number; velocity: number }[]>()
+    const notes: { startTick: number; endTick: number; midi: number; velocity: number }[] = []
     while (pos < end) {
       tick += readVlq(end)
       if (pos >= end) break
@@ -376,12 +392,13 @@ export function readMidi(bytes: Uint8Array, fileName = ''): ParsedScore {
           const key = (ch << 7) | d1
           if (hi === 0x90 && d2 > 0) {
             const stack = active.get(key)
-            if (stack) stack.push(tick)
-            else active.set(key, [tick])
+            const strike = { startTick: tick, velocity: d2 }
+            if (stack) stack.push(strike)
+            else active.set(key, [strike])
           } else {
             const stack = active.get(key)
-            const startTick = stack?.shift()
-            if (startTick !== undefined && tick > startTick) notes.push({ startTick, endTick: tick, midi: d1 })
+            const strike = stack?.shift()
+            if (strike && tick > strike.startTick) notes.push({ ...strike, endTick: tick, midi: d1 })
           }
         }
       }
@@ -414,7 +431,7 @@ export function readMidi(bytes: Uint8Array, fileName = ''): ParsedScore {
 
   const converted = tracks.map((t) => ({
     name: t.name,
-    notes: t.notes.map((n) => ({ start: tickToSec(n.startTick), end: tickToSec(n.endTick), midi: n.midi })),
+    notes: t.notes.map((n) => ({ start: tickToSec(n.startTick), end: tickToSec(n.endTick), midi: n.midi, velocity: n.velocity })),
   }))
   if (!converted.length) throw new Error('No pitched notes were found in this MIDI file.')
 
@@ -470,7 +487,7 @@ function splitMeasureTokens(src: string): string[] {
   return out
 }
 
-interface BeatNote { beat: number; beats: number; midi: number; tied?: boolean }
+interface BeatNote { beat: number; beats: number; midi: number; tied?: boolean; velocity?: number }
 
 /** Parse one Jianpu or Staff measure token stream into beat-relative notes. */
 function parseMeasureVoice(
@@ -724,10 +741,13 @@ export function compilePdfScore(raw: unknown, fileName = ''): ParsedScore {
     const melStr = typeof m.melody === 'string' ? m.melody : ''
     const mel = parseMeasureVoice(melStr, notation, curKey, beatCursor, rhTie)
     const stepBeats = mel.beats > 0 ? mel.beats : barBeats
-    rhBeatNotes.push(...mel.notes)
+    // A short first bar is a pickup: it holds the last beats of a bar.
+    const pickup = i === 0 ? Math.max(0, barBeats - stepBeats) : 0
+    const stress = (notes: BeatNote[]) => notes.map((n) => Object.assign(n, { velocity: beatStress((n.beat - beatCursor + pickup) * (curMeter[1] / 4), curMeter) }))
+    rhBeatNotes.push(...stress(mel.notes))
     if (typeof m.accompaniment === 'string' && m.accompaniment.trim()) {
       const acc = parseMeasureVoice(m.accompaniment, notation, curKey, beatCursor, lhTie)
-      lhBeatNotes.push(...acc.notes)
+      lhBeatNotes.push(...stress(acc.notes))
     }
     if (typeof m.lyrics === 'string' && m.lyrics.trim()) {
       for (const seg of m.lyrics.split(/\r?\n|\//)) {
@@ -745,7 +765,7 @@ export function compilePdfScore(raw: unknown, fileName = ''): ParsedScore {
   }
   const secPerBeat = 60 / bpm
   const toSec = (list: BeatNote[]): Note[] =>
-    list.map((n) => ({ start: roundMs(n.beat * secPerBeat), end: roundMs((n.beat + Math.max(0.05, n.beats)) * secPerBeat), midi: n.midi }))
+    list.map((n) => ({ start: roundMs(n.beat * secPerBeat), end: roundMs((n.beat + Math.max(0.05, n.beats)) * secPerBeat), midi: n.midi, velocity: n.velocity }))
   const { melody, accompaniment } = skylineSplit(toSec(rhBeatNotes), toSec(lhBeatNotes))
   if (melody.length < 4) throw new Error('Too few readable melody notes were found in this PDF.')
 
@@ -1376,12 +1396,12 @@ export function alignScore(
     shiftedMelody.forEach((n, i) => {
       const start = onsets.get(i)?.start ?? warp(n.start)
       const end = Math.min(to, Math.max(start + 0.05, onsets.get(i)?.end ?? warp(n.end)))
-      if (start >= from && end - start >= 0.04) guideRaw.push({ start: roundMs(start), end: roundMs(end), midi: n.midi })
+      if (start >= from && end - start >= 0.04) guideRaw.push({ ...n, start: roundMs(start), end: roundMs(end) })
     })
     for (const n of shiftedAcc) {
       const start = warp(n.start)
       const end = Math.min(to, start + Math.min(Math.max(0.05, warp(n.end) - start), (n.end - n.start) * rho * 2.2))
-      if (start >= from && end - start >= 0.03) accompaniment.push({ start: roundMs(start), end: roundMs(end), midi: n.midi })
+      if (start >= from && end - start >= 0.03) accompaniment.push({ ...n, start: roundMs(start), end: roundMs(end) })
     }
   })
   guideRaw.sort((a, b) => a.start - b.start)

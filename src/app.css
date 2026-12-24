@@ -39,8 +39,8 @@ button.secondary:not(:disabled):hover {background:#f8f5fd;color:var(--ink);borde
 .end {justify-content:flex-end}
 .push {margin-left:auto}
 .top {background:#fffefa;border-bottom:1px solid var(--rule)}
-.top>.row {height:78px;display:grid;grid-template-columns:1fr auto 1fr}
-.top .row:last-child {justify-self:end;gap:18px}
+.top>.row {height:78px;padding:0 28px 0 16px;display:grid;grid-template-columns:1fr auto 1fr}
+.top .row .row:last-child {justify-self:end;gap:18px}
 .settings {font-size:14px;color:#635a71;white-space:nowrap}
 .drill::before {content:" ";white-space:pre}
 button.brand {width:fit-content;gap:11px;font-size:30px;letter-spacing:-1.2px;padding-top:4px;font-weight:625}
@@ -149,11 +149,27 @@ textarea {resize:vertical;line-height:1.5}
 @keyframes spin {to{transform:rotate(360deg)}}
 .browse {max-width:1020px;margin:50px auto}
 .browse h1 {margin-bottom:26px}
-.library,.browse details {padding:22px 28px}
-.library+.library,details+details {border-top:1px solid var(--rule)}
-.library .art {width:60px}
-.pick {flex:1;text-align:left;justify-content:start;gap:20px;min-width:0;overflow-wrap:anywhere}
-.pick .muted {white-space:nowrap}
+.browse details {padding:22px 28px}
+details+details {border-top:1px solid var(--rule)}
+.shell {position:relative;display:flex;align-items:flex-start}
+.shell>.wrap {flex:1;min-width:0;margin:0;padding:0 28px;width:auto}
+.shell>.wrap>* {max-width:1430px;margin-inline:auto}
+.library-toggle {gap:7px;font-size:14px;padding:9px 12px;border-radius:10px;color:var(--muted)}
+.library-toggle[aria-expanded=true] {background:#f0ebff;color:var(--violet)}
+.library-panel {position:sticky;top:0;flex:none;width:238px;height:calc(100vh - 79px);overflow-y:auto;padding:12px 8px;background:#fffefa;border-right:1px solid var(--rule);scrollbar-width:thin;scrollbar-color:#ddd8e2 transparent}
+.library {position:relative}
+.library+.library {margin-top:2px}
+.library .art {width:38px;border-radius:9px;font-size:15px;box-shadow:none}
+.pick {width:100%;text-align:left;justify-content:start;gap:11px;padding:10px;border-radius:12px;font-weight:500}
+.pick:hover:not(:disabled) {background:#f7f5f8;color:var(--ink)}
+.pick[aria-current],.pick[aria-current]:hover {background:#fdf0ea}
+.pick-text {min-width:0;flex:1}
+.pick b,.pick small {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pick b {font-size:14px;font-weight:650;line-height:1.4}
+.pick[aria-current] b {color:#a93d2b}
+.pick small {font-size:12px}
+.library .icon {position:absolute;right:6px;top:8px;width:30px;height:30px;font-size:14px;color:var(--muted);background:#fffefa;opacity:0}
+.library:hover .icon,.library .icon:focus-visible {opacity:1}
 .empty {text-align:center;display:flex;align-items:center;flex-direction:column;gap:15px;padding:56px}
 details summary {display:flex;align-items:center;gap:20px;cursor:pointer}
 details .scores {margin:0 0 0 auto;min-width:280px}
@@ -164,6 +180,9 @@ details p {margin-top:12px}
 .noteList {display:flex;gap:10px;flex-wrap:wrap;max-height:165px;overflow:auto;margin:14px 0}
 .noteList label {display:grid;gap:4px;font-size:12px;color:var(--muted)}
 .noteList select {color:var(--ink);font-size:14px}
+@media(max-width:1199px){
+  .library-panel {position:fixed;top:auto;left:0;z-index:20;width:270px;box-shadow:12px 0 30px #21192a26}
+}
 @media(max-width:1150px){
   .settings span {display:none}
   .settings {width:30px;height:36px;font-size:17px}
@@ -177,6 +196,7 @@ details p {margin-top:12px}
 }
 @media(max-height:820px){
   .top>.row {height:65px}
+  .library-panel {height:calc(100vh - 66px)}
   .song {margin:19px 0}
   .track h1 {font-size:36px}
   .art {width:62px}

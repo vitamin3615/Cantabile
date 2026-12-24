@@ -3,7 +3,7 @@ import { Check, LoaderCircle, Search, Sparkles } from 'lucide-react'
 import { message, Offset, SongFields } from './Dialogs'
 import { clock, wav } from './lesson'
 import type { Entry } from './lesson'
-import { autoOffset, fromHit, isTimed, mapLines, readLrc, remap, timeTag, timing, withGuide } from './lyrics'
+import { audioOffset, fromHit, isTimed, mapLines, readLrc, remap, timeTag, timing, withGuide } from './lyrics'
 import { inferSong } from './lyricMatch'
 import { placeLyrics } from './score'
 import { lookup } from './songInfo'
@@ -12,8 +12,8 @@ import type { LyricHit, LyricInfo, Phrase, Song } from './types'
 const format={word:'Word sync',line:'Line sync',plain:'Plain text'}
 
 /** Preview a catalog match or a Gemini alignment before replacing the selected entry's lyrics. */
-export function FindLyrics({entry,pcm,ai,save}:{
-  entry:Entry; pcm?:Float32Array; ai:boolean; save:(next:Entry)=>void
+export function FindLyrics({entry,pcm,vocal,ai,save}:{
+  entry:Entry; pcm?:Float32Array; vocal?:Float32Array; ai:boolean; save:(next:Entry)=>void
 }) {
   const {song}=entry
   const info=inferSong(song.title==='YouTube study'?'':song.title,song.artist==='YouTube'?'':song.artist)
@@ -81,13 +81,14 @@ export function FindLyrics({entry,pcm,ai,save}:{
         return {next,phrases,info,note:`${placed.matched} of ${placed.total} lines placed on sheet music`}
       } else {
         phrases=fromHit(song,selected!,offset)
-        info={source:'LRCLIB',timing:timing(phrases,selected!.timing!=='plain')}
+        // Timing the singer has shifted or checked against the vocals must not be moved again later.
+        info={source:'LRCLIB',timing:timing(phrases,selected!.timing!=='plain'),synced:!!offset||!!vocal}
       }
       const next=remap(entry,withGuide(mapped??song,phrases),info)
       if (mapped && !song.phrases.some(p=>p.notes.length)) next.method='gemini'
       return {next,phrases,info}
     } catch(e) {return {error:message(e)}}
-  },[entry,song,mapped,selected,offset])
+  },[entry,song,mapped,selected,offset,vocal])
   return <div className="form search-lyrics">
     <form onSubmit={e=>{e.preventDefault();if (title.trim() && !busy) void search()}}>
       <fieldset disabled={!!busy}>
@@ -113,7 +114,7 @@ export function FindLyrics({entry,pcm,ai,save}:{
     {preview && song.kind!=='score' && <Offset seconds={offset} set={setOffset} onSync={pcm && !mapped && selected && selected.timing!=='plain' ? ()=>{
       try {
         const lines=selected.lines?.length ? selected.lines : readLrc(selected.lyrics,song.duration)
-        setOffset(autoOffset(pcm,lines)); setError('')
+        setOffset(audioOffset(pcm,lines,vocal)); setError('')
       } catch(e) { setError(message(e)) }
     } : undefined}/>}
     {(error||preview?.error) && <p role="alert" className="error">{error||preview?.error}</p>}
