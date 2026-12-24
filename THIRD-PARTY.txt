@@ -559,12 +559,14 @@ SOFTWARE.
 
 
 
-Salamander Grand Piano V3 (public/salamander.bin)
+Salamander Grand Piano V3 (public/salamander.bin, public/piano)
 Creative Commons Attribution 3.0 Unported (CC-BY 3.0)
 
 Copyright (c) Alexander Holm
 
 Sampled from a Yamaha C5 grand piano by Alexander Holm.
 Redistributed as a trimmed 44.1 kHz 16-bit PCM minor-third multisample bank (A1–D#6)
-derived from the Salamander Grand Piano V3 library (https://tonejs.github.io/audio/salamander/).
+derived from the Salamander Grand Piano V3 library (https://tonejs.github.io/audio/salamander/), and as
+trimmed, retuned, level-matched Ogg Opus copies of 5 of its 16 loudness layers
+(https://github.com/sfzinstruments/SalamanderGrandPiano).
 License text: https://creativecommons.org/licenses/by/3.0/legalcode

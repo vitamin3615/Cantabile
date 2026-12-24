@@ -117,6 +117,8 @@ try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(15000)
   page.on('pageerror', (e) => errors.push(e.message))
+  const recordings = new Set()
+  page.on('request', (r) => { if (r.url().includes('/piano/')) recordings.add(r.url()) })
   page.on('console', (msg) => { if (msg.type() === 'error') errors.push(msg.text()) })
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
 
@@ -160,10 +162,15 @@ try {
   const wavMeta = await page.evaluate(async () => {
     const buf = await window.scoreBlobs.at(-1).arrayBuffer()
     const v = new DataView(buf)
-    return { channels: v.getUint16(22, true), rate: v.getUint32(24, true) }
+    const pcm = new Int16Array(buf.slice(44))
+    let left = 0, right = 0, apart = 0
+    for (let i = 0; i < pcm.length; i += 2) { left += pcm[i] ** 2; right += pcm[i + 1] ** 2; apart += (pcm[i] - pcm[i + 1]) ** 2 }
+    return { channels: v.getUint16(22, true), rate: v.getUint32(24, true), level: Math.sqrt((left + right) / pcm.length) / 32768, width: apart / (left + right) }
   })
   assert.equal(wavMeta.rate, 44100)
   assert.equal(wavMeta.channels, 2)
+  assert.ok(recordings.size > 2, 'the score should play on the recorded grand piano')
+  assert.ok(wavMeta.level > 0.02 && wavMeta.width > 0.05, `expected an audible stereo piano, got ${JSON.stringify(wavMeta)}`)
   await click('Stop')
 
   // Verify Karaoke on standalone score song defaults to two-hand Piano melody and hides Add instrumental.

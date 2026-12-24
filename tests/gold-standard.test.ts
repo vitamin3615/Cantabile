@@ -11,6 +11,7 @@ import type { BackingStemsOut } from '../src/backing'
 import { makeEcho, measureHold } from '../src/calibration'
 import { pianoBankLoaded, playStudy, playStudyStereo, voiceWarmup, warmup } from '../src/demo'
 import { bestOctave, fitStats, recommendKey, recommendShift, transpose } from '../src/fit'
+import { pedalChanges, perform } from '../src/grand'
 import { sampleRate, waveBytes } from '../src/lesson'
 import { inferSong, rankLyrics } from '../src/lyricMatch'
 import { autoOffset, vocalOffset, withVocalCues } from '../src/lyrics'
@@ -792,36 +793,37 @@ function makeMidiFixture(): Uint8Array {
 }
 
 describe('Sheet music piano', () => {
-  /** Build a one-phrase song from notes given as [start, end, midi, velocity]. */
-  const tune = (kind: Song['kind'], ...notes: [number, number, number, number?][]): Song => ({
-    id: 'ring', kind, title: '', artist: '', bpm: 60, duration: 8,
-    phrases: [{ start: 0, end: 8, text: '', notes: notes.map(([start, end, midi, velocity]) => ({ start, end, midi, ...(velocity ? { velocity } : {}) })) }],
-  })
-  const level = (pcm: Float32Array, from: number, to: number) => {
-    const part = pcm.subarray(Math.round(from * musicRate), Math.round(to * musicRate))
-    return Math.sqrt(part.reduce((sum, x) => sum + x * x, 0) / part.length)
+  /** Build a one-phrase score at 60 BPM from right- and left-hand notes given as [start, end, midi, velocity]. */
+  const score = (right: number[][], left: number[][] = []): Song => {
+    const hand = (notes: number[][]): Note[] => notes.map(([start, end, midi, velocity]) => ({ start: start!, end: end!, midi: midi!, velocity }))
+    return { id: 's', kind: 'score', title: '', artist: '', bpm: 60, duration: 12, phrases: [{ start: 0, end: 12, text: '', notes: hand(right) }], accompaniment: hand(left) }
   }
-  const play = (song: Song) => playStudy(song, 0, musicRate)
 
-  it('rings on after each sheet music note, while exercises and melody guides stay dry', () => {
-    // A key held down gives the string's own decay to compare with.
-    const held = play(tune('demo', [0, 6, 60])), score = play(tune('score', [0, 1, 60])), exercise = play(tune('demo', [0, 1, 60]))
-    const ratio = level(score, 1.4, 1.6) / level(held, 1.4, 1.6)
-    assert.ok(ratio > 0.65 && ratio < 0.9, `expected a slow fade below the held note, got ${ratio}`)
-    const guide = playStudy(tune('score', [0, 1, 60]), 0, musicRate, false)
-    for (const dry of [exercise, guide]) assert.ok(level(dry, 1.4, 1.6) < 0.01 * level(dry, 0.8, 1), 'the note stops')
+  it('changes the pedal with the bass and lets notes ring until then', () => {
+    const song = score([[0, 0.4, 72, 90], [2, 2.4, 74, 90]], [[0, 0.4, 48, 70], [0.5, 0.9, 55, 70], [1, 1.4, 60, 70], [2, 2.4, 43, 70], [3, 3.4, 50, 70]])
+    assert.deepEqual(pedalChanges(song.accompaniment!, 60), [0, 2])
+    const ends = perform(song, 0).filter((s) => s.start < 1.9).map((s) => s.end)
+    assert.ok(ends.every((end) => Math.abs(end - 2.06) < 1e-9), `expected every note to ring until the new bass, got ${ends}`)
   })
 
-  it('stops the ringing when the same key is struck again', () => {
-    const both = play(tune('score', [0, 0.5, 60], [1, 1.5, 60])), second = play(tune('score', [1, 1.5, 60]))
-    const from = Math.round(1.3 * musicRate)
-    assert.ok(both.subarray(from, from + musicRate).every((x, i) => Math.abs(x - second[from + i]!) < 0.01))
+  it('stops a ringing key when it is struck again', () => {
+    const [first] = perform(score([[0, 0.4, 72, 90], [1, 1.4, 72, 90]], [[0, 0.4, 48, 70], [4, 4.4, 43, 70]]), 0)
+    assert.equal(first!.end, 1)
+    const shared = perform(score([[0, 1, 60, 90]], [[0, 1, 60, 70], [0, 1, 48, 70]]), 0)
+    assert.deepEqual(shared.map((s) => s.midi).sort(), [48, 60], 'a key both hands share sounds once')
+    assert.equal(shared.find((s) => s.midi === 60)!.velocity, 86, 'as loud as the louder hand')
   })
 
-  it('plays written stress louder without changing a part that has none', () => {
-    const stressed = play(tune('score', [0, 1, 60, 114], [4, 5, 60, 93], [6, 7, 60, 93]))
-    const ratio = level(stressed, 0, 0.5) / level(stressed, 4, 4.5)
-    assert.ok(ratio > 1.35 && ratio < 1.65, `expected about 1.5, got ${ratio}`)
+  it('keeps written stress, keeps the melody above the chords, and moves only the written key', () => {
+    const song = score([[0, 1, 72, 114], [1, 2, 74, 93], [2, 3, 76, 93]], [[0, 1, 48, 88], [1, 2, 52, 68], [2, 3, 55, 68]])
+    const played = perform(song, 3)
+    const melody = played.filter((s) => s.midi >= 72), chords = played.filter((s) => s.midi < 72)
+    assert.deepEqual(melody.map((s) => s.midi), [72, 74, 76])
+    assert.deepEqual(chords.map((s) => s.midi), [51, 55, 58])
+    assert.ok(melody[0]!.velocity > melody[1]!.velocity * 1.2 && chords[0]!.velocity > chords[1]!.velocity * 1.1)
+    assert.ok(Math.min(...melody.map((s) => s.velocity)) > Math.max(...chords.map((s) => s.velocity)))
+    assert.ok(chords.every((s, i) => Math.abs(s.start - i) <= 0.006), 'chords stay within 6 ms of the written time')
+    assert.deepEqual(perform(song, 3), played, 'the same song always sounds the same')
   })
 })
 
@@ -952,17 +954,9 @@ describe('Gold Standard 6 — Sheet Music (.eop, .mid, .pdf), Lyric Placement & 
     const origStats = fitStats(scoreSong, baritone)!
     assert.equal(origStats.low, 62)
     assert.equal(origStats.high, 79)
-    // Transposing RH by -12 keeps accompaniment un-octaved while shifting isolated LH audio by +3 st cleanly.
+    // Transposing RH by -12 keeps accompaniment un-octaved.
     const octShifted = transpose(scoreSong, -12)
     assert.deepEqual(octShifted.accompaniment, scoreSong.accompaniment)
-    const lhSolo: Song = {
-      id: 'lh-shift', kind: 'score', title: 'LH', artist: '', bpm: 76, duration: 2.0,
-      phrases: [{ start: 0, end: 2.0, text: '', notes: [] }],
-      accompaniment: [{ start: 0.2, end: 1.4, midi: 55 }],
-    }
-    const [lhL] = playStudyStereo(lhSolo, 3, musicRate, true)
-    const lhDetected = detectMidi(lhL.subarray(Math.round(0.4 * musicRate), Math.round(0.4 * musicRate) + 4096), musicRate)
-    assert.ok(lhDetected !== null && Math.abs(lhDetected - 58) <= 0.25, `expected LH +3 st -> MIDI 58, got ${lhDetected}`)
 
     // Place a full 3-verse + 2-chorus lyric sheet (including credits + extra studio outro lines) onto the 3:19 EOP score.
     const lrcLines = [

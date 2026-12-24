@@ -142,15 +142,7 @@ function nearestSample(midi: number): PianoSample {
   return best
 }
 
-/** Return the gain of a note relative to its part, so that written loudness stresses beats without making the part louder. */
-function writtenStress(part: readonly Note[]) {
-  const levels = part.map((n) => n.velocity ?? 0).filter(Boolean).sort((a, b) => a - b)
-  const usual = levels[levels.length >> 1]
-  // Loudness grows with the square of MIDI velocity, as measured on Everyone Piano's own recordings.
-  return (n: Note) => n.velocity && usual ? Math.max(0.5, Math.min(1.7, (n.velocity / usual) ** 2)) : 1
-}
-
-/** Render a song's piano accompaniment and melody into left/right channels using real Salamander Grand Piano samples. */
+/** Render a song's melody, with chords for the built-in study, into left/right channels using real Salamander Grand Piano samples. */
 function renderPianoChannels(song: Song, shift: number, rate: number, stereo: boolean, accompany = true): Stereo {
   const totalFrames = Math.max(0, Math.ceil(song.duration * rate))
   const left = new Float32Array(totalFrames)
@@ -159,35 +151,16 @@ function renderPianoChannels(song: Song, shift: number, rate: number, stereo: bo
 
   const releaseSec = 0.18
   const nyq = rate * 0.45
-  // Two-hand sheet music rings on as with the pedal down. Melody guides and exercises stay dry, so every pitch is heard alone.
-  const ringSec = accompany && (song.kind === 'score' || song.score) ? 2 : 0
-  const fade = Math.exp(-1 / (2 * rate))
-  const damper = Math.exp(-1 / (0.055 * rate))
-  const strikes: { start: number; midi: number; length: number; gain: number }[] = []
 
-  /** Queue one piano note at start (seconds), MIDI pitch, sustain length (seconds), and peak velocity gain. */
+  /** Mix one piano note at start (seconds), MIDI pitch, sustain length (seconds), and peak velocity gain. */
   function piano(start: number, midi: number, length: number, gain: number) {
-    strikes.push({ start, midi, length, gain })
-  }
-
-  /** Mix one queued note. ring is how long (seconds) it fades naturally before the damper stops it. */
-  function mix(start: number, midi: number, length: number, gain: number, ring: number) {
     if (length <= 0 || !Number.isFinite(midi)) return
     const pan = stereo ? Math.max(-0.22, Math.min(0.22, ((midi - 60) / 24) * 0.22)) : 0
     const gL = stereo ? gain * (1 - pan) : gain
     const gR = stereo ? gain * (1 + pan) : gain
     const base = Math.round(start * rate)
     const holdDur = Math.max(0.04, length)
-    const dampAt = holdDur + ring
-    const totalDur = dampAt + releaseSec
-    let level = 1
-    /** Level at t seconds, called once per sample in order: full while held, then a slow fade, then the damper. */
-    const envelope = (t: number) => {
-      if (t <= holdDur) return 1
-      if (t <= dampAt) return level *= fade
-      level *= damper
-      return level * Math.max(0, 1 - (t - dampAt) / releaseSec)
-    }
+    const totalDur = holdDur + releaseSec
     const maxCount = Math.min(Math.ceil(totalDur * rate), totalFrames - base)
     if (maxCount <= 0) return
 
@@ -219,7 +192,13 @@ function renderPianoChannels(song: Song, shift: number, rate: number, stereo: bo
           lp = (1 - lpAlpha) * val + lpAlpha * lp
           val = lp
         }
-        const outVal = val * envelope(i / rate)
+        const t = i / rate
+        let env = 1
+        if (t > holdDur) {
+          const rt = t - holdDur
+          env = Math.exp(-rt / 0.055) * Math.max(0, 1 - rt / releaseSec)
+        }
+        const outVal = val * env
         const outIdx = base + i
         left[outIdx]! += outVal * gL
         if (stereo) right[outIdx]! += outVal * gR
@@ -238,7 +217,11 @@ function renderPianoChannels(song: Song, shift: number, rate: number, stereo: bo
     for (let i = startIdx; i < maxCount; i++) {
       const p = i * omega
       const t = i / rate
-      const env = envelope(t) * Math.min(1, t * 95) * (0.68 * Math.exp(-decayRate * t) + 0.32 * Math.exp(-0.38 * decayRate * t))
+      let env = Math.min(1, t * 95) * (0.68 * Math.exp(-decayRate * t) + 0.32 * Math.exp(-0.38 * decayRate * t))
+      if (t > holdDur) {
+        const rt = t - holdDur
+        env *= Math.exp(-rt / 0.055) * Math.max(0, 1 - rt / releaseSec)
+      }
       let wave = Math.sin(p)
       if (h2) wave += h2 * Math.sin(p * 2.0005) * Math.exp(-decayRate * 1.8 * t)
       if (h3) wave += h3 * Math.sin(p * 3.0016) * Math.exp(-decayRate * 2.8 * t)
@@ -259,31 +242,6 @@ function renderPianoChannels(song: Song, shift: number, rate: number, stereo: bo
     piano(i*3+2.25, root+7, .75, .09)
   })
 
-  // Render written left-hand / harmony accompaniment at +shift (track key only, never vocal octave-shifted).
-  if (accompany && song.accompaniment?.length) {
-    const acc = song.accompaniment
-    const stress = writtenStress(acc)
-    for (let i = 0; i < acc.length; i++) {
-      const note = acc[i]!
-      const dur = Math.min(song.duration - note.start, Math.max(0.05, note.end - note.start))
-      let chordCount = 1
-      for (let j = i - 1; j >= 0 && note.start - acc[j]!.start <= 0.03; j--) chordCount++
-      for (let j = i + 1; j < acc.length && acc[j]!.start - note.start <= 0.03; j++) chordCount++
-      piano(note.start, note.midi + shift, dur, stress(note) * 0.16 / Math.sqrt(chordCount))
-    }
-  }
-
-  const stressMelody = writtenStress(song.guide ?? song.phrases.flatMap((p) => p.notes))
-  // Render unphrased score guide notes (e.g. piano intro/interlude before lyrics begin) when playing full accompaniment.
-  if (accompany && song.guide?.length && (song.kind === 'score' || song.score)) {
-    for (const note of song.guide) {
-      const insidePhrase = song.phrases.some((p) => note.end > p.start + 0.01 && note.start < p.end - 0.01)
-      if (insidePhrase) continue
-      const dur = Math.min(song.duration - note.start, Math.max(0.05, note.end - note.start))
-      piano(note.start, note.midi + shift, dur, 0.44 * stressMelody(note))
-    }
-  }
-
   for (const p of song.phrases) {
     const notes = p.notes
     let lo = Infinity, hi = -Infinity
@@ -303,16 +261,8 @@ function renderPianoChannels(song: Song, shift: number, rate: number, stereo: bo
         if (i === notes.length - 1) dyn *= 0.93
       }
       if (dur < 0.22) dyn *= 0.84 + 0.16 * (dur / 0.22)
-      piano(note.start, note.midi, dur, 0.56 * dyn * stressMelody(note))
+      piano(note.start, note.midi, dur, 0.56 * dyn)
     }
-  }
-
-  // Go backward, so each note knows when its key is struck again. That strike stops the earlier ringing.
-  const struck = new Map<number, number>()
-  for (const { start, midi, length, gain } of strikes.sort((a, b) => b.start - a.start)) {
-    const again = struck.get(midi) ?? Infinity
-    mix(start, midi, length, gain, Math.max(0, Math.min(ringSec, again - start - length)))
-    struck.set(midi, start)
   }
 
   // Subtle prime-spaced room reflections scaled to sample rate for studio warmth without metallic ringing.

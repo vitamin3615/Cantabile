@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { AudioLines, ChartNoAxesColumn, ChevronRight, CircleAlert, Headphones, ListMusic, LoaderCircle,
   Mic, MicVocal, Music2, PanelLeft, PencilLine, Piano, Plus, Search, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
 import { demo, noteComparisonStereo, playStudy, playStudyStereo, prompts, warmup } from './demo'
+import { playPiano } from './grand'
 import { EditLyrics, ImportSong, Modal, Preferences, SheetMusicDialog, message } from './Dialogs'
 import { FindLyrics } from './FindLyrics'
 import { Performance } from './Performance'
@@ -211,7 +212,7 @@ function App() {
       const audio = (song.kind==='demo' || song.kind==='score') ? playStudy(song) : song.kind==='file' ? samples ?? await media(song.id) : undefined
       if (ticket!==openSeq.current) return
       if (song.kind==='file' && !audio) throw new Error('This reference is missing. Import the song again.')
-      const hiRes = (song.kind==='demo' || song.kind==='score') ? playStudyStereo(song) : song.kind==='file' ? (channels ?? await media<Blob>(song.id+':stereo').then(b=>b?decodeMusic(b):undefined).catch(()=>undefined)) : undefined
+      const hiRes = song.kind==='demo' ? playStudyStereo(song) : song.kind==='file' ? (channels ?? await media<Blob>(song.id+':stereo').then(b=>b?decodeMusic(b):undefined).catch(()=>undefined)) : undefined
       if (ticket!==openSeq.current) return
       if (song.kind==='file' && audio) {
         let vocal = vocalCache.current.get(song.id)
@@ -429,6 +430,7 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
   const [rate,setRate] = useState(1)
   const [click,setClick] = useState(false)
   const [guide,setGuide] = useState(false)
+  const [tuning,setTuning] = useState(false)
   const [pianoRef,setPianoRef] = useState(false)
   const [vocalRef,setVocalRef] = useState(false)
   const [error,setError] = useState('')
@@ -534,8 +536,18 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
     if(replay && take) {
       stop.current=listen(take.pcm,0,take.pcm.length/sampleRate,1,t=>setTime(from+t*take.rate),finish)
     } else if((pianoOnly || pianoRef) && mapped) {
-      piano.current ??= playStudyStereo(song,shift)
-      stop.current=listen(piano.current,from,to,rate,setTime,finish)
+      if (piano.current) stop.current=listen(piano.current,from,to,rate,setTime,finish)
+      else {
+        let cancelled=false
+        stop.current=()=>{cancelled=true;setTuning(false)}
+        setTuning(true)
+        void playPiano(song,shift).then(channels=>{
+          if (cancelled || !live.current) return
+          setTuning(false)
+          piano.current=channels
+          stop.current=listen(channels,from,to,rate,setTime,finish)
+        }).catch(e=>{if (!cancelled && live.current) {setTuning(false);finish(message(e))}})
+      }
     } else if(vocalRef && vocal && song.kind==='file' && octave===0) {
       if (!shift) {
         stop.current=listen(vocal,from,to,rate,setTime,finish)
@@ -705,7 +717,7 @@ function Studio({entry,pcm:raw,stereo,vocal,ai,voice,update,addAttempt,show,bloc
             <div className="transport row">
               <button className="icon" title="Previous phrase" aria-label="Previous phrase" disabled={locked || mode==='full'||first===0} onClick={()=>choose(mode,mode==='section'?first-3:first-1)}><SkipBack/></button>
               <button className="secondary" onClick={()=>play()} disabled={locked || preparing || (pianoOnly&&!mapped)}>
-                {preparing?<><LoaderCircle className="spin"/>Shifting…</>:playing?<><Square fill="currentColor"/>Stop</>:<><Headphones/>{pianoOnly && mapped?'Hear piano':'Listen'}</>}</button>
+                {preparing && song.kind!=='score'?<><LoaderCircle className="spin"/>Shifting…</>:preparing || tuning?<><LoaderCircle className="spin"/>Preparing piano…</>:playing?<><Square fill="currentColor"/>Stop</>:<><Headphones/>{pianoOnly && mapped?'Hear piano':'Listen'}</>}</button>
               <button className="primary" disabled={!!busy||preparing||!!comparing||fixing} onClick={sing}>
                 {recording?<><Square fill="currentColor"/>Cancel</>:<><Mic/>Sing</>}</button>
               <button className="icon" title="Next phrase" aria-label="Next phrase" disabled={locked||mode==='full'||last===song.phrases.length-1} onClick={()=>choose(mode,mode==='section'?last+1:first+1)}><SkipForward/></button>

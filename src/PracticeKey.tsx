@@ -5,6 +5,7 @@ import { listen } from './audio'
 import { musicRate } from './backing'
 import { playStudyStereo, pianoCueStereo, voiceWarmup, warmup } from './demo'
 import { bestOctave, fitStats, recommendKey, transpose } from './fit'
+import { playPiano } from './grand'
 import { sampleRate } from './lesson'
 import type { Song, Stereo, VoiceSettings } from './types'
 
@@ -65,18 +66,23 @@ function renderStereo(channels:Stereo, semitones:number, done:(result:RenderedSt
   return ()=>worker.terminate()
 }
 
-/** Prepare the playback reference, preferring 44.1 kHz stereo for uploaded files and falling back to 16 kHz mono. */
+/** Prepare the playback reference: a piano for exercises and sheet music, or a file in 44.1 kHz stereo, falling back to 16 kHz mono. */
 export function useReference(song:Song, raw:Float32Array|undefined, stereo:Stereo|undefined, shift:number) {
   const [render,setRender] = useState<{shift:number; audio?:Float32Array|Stereo; error?:string}>()
-  const study = useMemo(()=>(song.kind==='demo' || song.kind==='score') ? playStudyStereo(song,shift) : undefined,[song,shift])
-  const file = song.kind==='file' && shift!==0
+  const study = useMemo(()=>song.kind==='demo' ? playStudyStereo(song,shift) : undefined,[song,shift])
+  const score = song.kind==='score', file = song.kind==='file' && shift!==0
   useEffect(()=>{
     setRender(undefined)
+    if (score) {
+      let live=true
+      playPiano(song,shift).then(audio=>{if (live) setRender({shift,audio})},()=>{if (live) setRender({shift,error:'The piano could not be played. Open the song again.'})})
+      return ()=>{live=false}
+    }
     if (!file) return
     if (stereo) return renderStereo(stereo,shift,data=>setRender({shift,audio:data.channels,error:data.error}))
     if (raw) return renderRecording(raw,shift,data=>setRender({shift,audio:data.output,error:data.error}))
-  },[file,raw,stereo,shift])
-  if (!file) return {audio:study ?? stereo ?? raw,preparing:false}
+  },[score && song,file,raw,stereo,shift])
+  if (!score && !file) return {audio:study ?? stereo ?? raw,preparing:false}
   if (render?.shift!==shift) return {audio:undefined,preparing:true}
   return {audio:render.audio,preparing:false,problem:render.error}
 }

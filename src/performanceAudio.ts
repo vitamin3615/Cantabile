@@ -1,7 +1,8 @@
 import { decodeMusic, monoAt } from './audio'
 import { addMelody, limitJointPeak, musicRate, splitBacking } from './backing'
 import type { BackingStemsOut } from './backing'
-import { playStudy, playStudyStereo } from './demo'
+import { playStudy } from './demo'
+import { playPiano } from './grand'
 import { transpose } from './fit'
 import { clock, media, sampleRate, waveBytes } from './lesson'
 import type { BackingTrack, Song, Stereo } from './types'
@@ -372,7 +373,8 @@ export async function performanceAudio(
   signal:AbortSignal
 ):Promise<{blob:Blob;stemMix:boolean}> {
   if (source==='piano') {
-    const channels=playStudyStereo(karaokePianoSong(song),shift,musicRate,true)
+    const channels=await playPiano(karaokePianoSong(song),shift)
+    signal.throwIfAborted()
     return {blob:new Blob([waveBytes(channels,musicRate)],{type:'audio/wav'}),stemMix:false}
   }
   if (source==='original') {

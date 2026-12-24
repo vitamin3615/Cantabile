@@ -11,7 +11,8 @@ import type { Settings } from './bridge'
 import { Video } from './Video'
 import { decode, listen, scan } from './audio'
 import { highPass2, midiToName } from './analysis'
-import { pianoCueStereo, playStudyStereo } from './demo'
+import { pianoCueStereo } from './demo'
+import { playPiano } from './grand'
 import { alignScore, isScoreFileName, placeLyrics, readEop, readMidi, scorePhrases } from './score'
 
 /** Remove the Electron IPC wrapper from errors shown in a lesson. */
@@ -483,7 +484,11 @@ export function SheetMusicDialog({entry,pcm,vocal,config,apply,removeScore,openS
       guide: undefined, score: aligned.scoreInfo,
     }
     setPlaying(true)
-    stop.current = listen(playStudyStereo(previewSong, 0), 0, dur, 1, () => {}, () => setPlaying(false))
+    let cancelled = false
+    stop.current = () => { cancelled = true }
+    playPiano(previewSong).then(piano => {
+      if (!cancelled && live.current) stop.current = listen(piano, 0, dur, 1, () => {}, () => setPlaying(false))
+    }).catch(e => { if (!cancelled && live.current) { setPlaying(false); setError(message(e)) } })
   }
 
   /** Commit the aligned sheet-music melody and accompaniment onto this library song. */
