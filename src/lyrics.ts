@@ -1,4 +1,4 @@
-import type { LineMark, LyricHit, LyricInfo, LyricLine, LyricWord, Phrase, Song } from './types'
+import type { LineMark, LyricHit, LyricInfo, LyricLine, LyricWord, Note, Phrase, Song } from './types'
 import type { Entry } from './lesson'
 import { expectedPhraseSpan, syllableCount, tokenizeLyric } from './Karaoke'
 import { placeLyrics, type alignScore } from './score'
@@ -83,7 +83,7 @@ export function mapLines(song:Song, lines:LyricLine[], offset=0):Phrase[] {
   if (!lines.length) throw new Error('No sung lines were found.')
   const starts=lines.map(line=>Math.max(0,line.start+offset))
   const unchanged=lines.length===song.phrases.length && starts.every((s,i)=>Math.abs(s-song.phrases[i].start)<=.0051)
-  const notes=song.guide??song.phrases.flatMap(p=>p.notes)
+  const notes=(song.guide??song.phrases.flatMap(p=>p.notes)).filter(n=>!n.unsung)
   let cursor=0
   return lines.map((line,i)=>{
     const original=unchanged ? song.phrases[i] : undefined
@@ -112,7 +112,7 @@ export function mapLines(song:Song, lines:LyricLine[], offset=0):Phrase[] {
 /** Estimate line boundaries by text length and voiced time. Prefer note onsets after a breath. */
 function estimate(song:Song, lines:string[]):LyricLine[] {
   if (lines.length===song.phrases.length) return lines.map((text,i)=>({text,start:song.phrases[i].start}))
-  const notes=song.guide??song.phrases.flatMap(p=>p.notes)
+  const notes=(song.guide??song.phrases.flatMap(p=>p.notes)).filter(n=>!n.unsung)
   const weights=lines.map(line=>Math.sqrt(Math.max(1,Array.from(line.replace(/\s/g,'')).length)))
   const total=weights.reduce((a,b)=>a+b,0)
   const duration=notes.reduce((s,n)=>s+n.end-n.start,0)
@@ -226,6 +226,23 @@ export function applyScore(entry:Entry, aligned:ReturnType<typeof alignScore>):E
   return {...remap(entry,song,entry.lyrics),method:'score',pendingScore:undefined}
 }
 
+/**
+ * Take notes that fall where nobody sings out of the lines, so solos show no guide. A sheet music piano still plays them.
+ * vocal must be separated from the music.
+ */
+export function markRests(entry:Entry, vocal:Float32Array):Entry {
+  const {song}=entry
+  const rests=voiceRests(vocal,song.phrases.filter(p=>p.text.trim()).map(p=>p.start))
+  // Notes can sit up to 0.25 s off the voice, so a note that close to the singing may be sung.
+  const resting=(n:Note)=>rests.some(r=>n.start>=r.start+.25 && n.end<=r.end-.25)
+  const source=song.guide??song.phrases.flatMap(p=>p.notes)
+  if (!source.some(n=>!n.unsung && resting(n))) return entry
+  const guide=source.map(n=>resting(n) ? {...n,unsung:true} : n)
+  // Without lyrics the lines come from the notes, so a line with neither has nothing to practice.
+  const phrases=song.phrases.map(p=>({...p,notes:p.notes.filter(n=>!resting(n))})).filter(p=>p.notes.length || p.text.trim())
+  return remap(entry,withGuide({...song,guide},phrases),entry.lyrics)
+}
+
 /** Estimate the global lyric offset (in seconds) that best aligns timed lines to energy and onsets in a full mix. */
 export function autoOffset(pcm:Float32Array, lines:readonly {start:number; end?:number; text:string}[], sampleHz=16000):number {
   const active=lines.filter(l=>l.text.trim())
@@ -295,15 +312,74 @@ export function autoOffset(pcm:Float32Array, lines:readonly {start:number; end?:
   return Math.round(bestStep*5)/100 || 0
 }
 
+/** Measure the level of separated vocals every 20 ms, with the level of loud singing. */
+function voiceLevels(vocal:Float32Array, sampleHz:number) {
+  const hop=Math.round(sampleHz*.02)
+  const levels=Array.from({length:Math.floor(vocal.length/hop)},(_,f)=>
+    Math.sqrt(vocal.subarray(f*hop,(f+1)*hop).reduce((sum,x)=>sum+x*x,0)/hop))
+  return {levels,loud:levels.toSorted((a,b)=>a-b)[Math.floor(levels.length*.9)] ?? 0}
+}
+
+/**
+ * Find where nobody sings, as times in seconds. vocal must be separated from the music, and lineStarts are lyric line times.
+ * The voice rests when it is 25 dB below loud singing for 2 s. An instrument that leaked into the vocals is as loud as a
+ * voice but has few consonants: mostly under 0.4 a second in 23 annotated songs, against 0.6-2.4 while singing. So a stretch without
+ * a line start also counts when it is 11 s longer than 2.5 s for each consonant in it.
+ */
+export function voiceRests(vocal:Float32Array, lineStarts:readonly number[], sampleHz=16000):{start:number;end:number}[] {
+  const {levels,loud}=voiceLevels(vocal,sampleHz)
+  if (loud<.01) return []
+  const hop=Math.round(sampleHz*.02), frames=levels.length
+  const rest=new Uint8Array(frames)
+  const quiet=(f:number)=>levels[f]<loud*10**(-25/20)
+  for (let f=0,from=0;f<=frames;f++) {
+    if (f<frames && quiet(f)) continue
+    if (f-from>=100) rest.fill(1,from,f)
+    from=f+1
+  }
+  /** Check a 20 ms frame for a consonant such as s or sh, whose energy is mostly above 2.7 kHz. */
+  const hisses=(f:number)=>{
+    let change=0
+    for (let k=Math.max(1,f*hop);k<(f+1)*hop;k++) change+=(vocal[k]-vocal[k-1])**2
+    return levels[f]>loud*.01 && change>hop*levels[f]**2
+  }
+  // Without lyrics, a singer holding vowels could pass for an instrument.
+  const stops=lineStarts.length ? [0,...lineStarts.map(t=>Math.round((t-.3)/.02)).filter(f=>f>0 && f<frames).sort((a,b)=>a-b),frames] : []
+  for (let k=1,hiss=-9;k<stops.length;k++) {
+    let from=stops[k-1], score=0, best=11, found:[number,number]|undefined
+    for (let f=stops[k-1];f<stops[k];f++) {
+      score+=.02
+      if (hisses(f)) {
+        if (f-hiss>4) score-=2.5
+        hiss=f
+      }
+      if (score<=0) {score=0;from=f+1}
+      else if (score>best) {best=score;found=[from,f+1]}
+    }
+    if (!found) continue
+    // The last sung vowel can be held for seconds, so start where the sound first pauses for 0.2 s, or after 8 s.
+    // The next vowel can come before its consonant, so stop 2 s early.
+    let [start,end]=found
+    if (start) for (start+=100;start<found[0]+400 && !levels.slice(start,start+10).every((_,i)=>quiet(start+i));) start++
+    if (end<frames) end-=100
+    rest.fill(1,start,Math.max(start,end))
+  }
+  const rests:{start:number;end:number}[]=[]
+  for (let f=0;f<frames;f++) {
+    if (!rest[f]) continue
+    if (rest[f-1]) rests.at(-1)!.end=(f+1)*.02
+    else rests.push({start:f*.02,end:(f+1)*.02})
+  }
+  return rests
+}
+
 /**
  * Measure how clearly a voice comes in at each 20 ms, from 0 to 1: louder in the next seconds than in the same time before.
  * vocal must be separated from the music. Returns nothing when it is close to silent.
  */
 export function voiceRises(vocal:Float32Array, seconds:number, sampleHz=16000):number[] {
-  const hop=Math.round(sampleHz*.02), span=Math.round(seconds/.02)
-  const levels=Array.from({length:Math.floor(vocal.length/hop)},(_,f)=>
-    Math.sqrt(vocal.subarray(f*hop,(f+1)*hop).reduce((sum,x)=>sum+x*x,0)/hop))
-  const loud=levels.toSorted((a,b)=>a-b)[Math.floor(levels.length*.9)] ?? 0
+  const span=Math.round(seconds/.02)
+  const {levels,loud}=voiceLevels(vocal,sampleHz)
   if (loud<.01) return []
   // Loudness from 0 (at least 20 dB below loud) to 1, summed so that any stretch can be averaged at once.
   const sums=[0]

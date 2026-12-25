@@ -12,7 +12,7 @@ import { Performance } from './Performance'
 import { LyricsPanel, lineScore } from './LyricsPanel'
 import { findActivePhraseIndex } from './Karaoke'
 import { lineHistory, lineProgress } from './lineProgress'
-import { applyScore, mapLines, remap, retime, snapToVoice, syncLyrics, timing, voiceRises, withGuide, withVocalCues } from './lyrics'
+import { applyScore, mapLines, markRests, remap, retime, snapToVoice, syncLyrics, timing, voiceRises, withGuide, withVocalCues } from './lyrics'
 import { alignScore } from './score'
 import { Video } from './Video'
 import type { VideoCommand, VideoState } from './Video'
@@ -125,7 +125,7 @@ function App() {
       try {
         if (!parsed) throw new Error('The saved copy is missing.')
         const aligned=alignScore(parsed,points,item.song.duration,item.song.phrases,item.pendingScore)
-        const next=applyScore(item,aligned)
+        const next=markRests(applyScore(item,aligned),vocalPcm)
         next.song=withVocalCues(next.song,vocalPcm,true)
         setEntries(old=>old.map(e=>e.song.id===id ? {...next,history:e.history} : e))
       } catch(e) {
@@ -140,7 +140,7 @@ function App() {
   async function refineGuide(id:string, title:string, raw:Float32Array, vocalPcm:Float32Array, coveredSec?:number) {
     const targetCover=coveredSec ?? Infinity
     if (coveredSec===undefined) {
-      setEntries(old=>old.map(e=>e.song.id===id ? syncLyrics(e,vocalPcm) : e))
+      setEntries(old=>old.map(e=>e.song.id===id ? markRests(syncLyrics(e,vocalPcm),vocalPcm) : e))
       void matchScore(id,vocalPcm)
     }
     if ((refineSeq.current.get(id) ?? 0)>=targetCover) return
@@ -164,7 +164,7 @@ function App() {
         if (coveredSec===undefined) {
           const prevSig=JSON.stringify(e.song.phrases.map(p=>p.notes))
           const base={...e.song,guide:refined.phrases.flatMap(p=>p.notes),phrases:[]}
-          nextSong=withGuide(base,mapLines(base,e.song.phrases))
+          nextSong=markRests({...e,song:withGuide(base,mapLines(base,e.song.phrases))},vocalPcm).song
           const nextSig=JSON.stringify(nextSong.phrases.map(p=>p.notes))
           bumped=e.history.length>0 && prevSig!==nextSig
         } else if (e.history.length===0) {
@@ -222,7 +222,7 @@ function App() {
           if (vocal) { vocalCache.current.set(song.id,vocal); setVocalRev(n=>n+1) }
         }
         if (vocal) void matchScore(song.id,vocal)
-        const checked = vocal ? syncLyrics(item,vocal) : item
+        const checked = vocal ? markRests(syncLyrics(item,vocal),vocal) : item
         const synced = withVocalCues(checked.song,vocal ?? audio,!!vocal)
         if (checked!==item || synced!==song) setEntries(old=>old.map(e=>e.song.id===song.id ? {...e,song:synced,lyrics:checked.lyrics,mapRevision:checked.mapRevision} : e))
         if (!vocal) {
@@ -273,7 +273,8 @@ function App() {
     let next=item
     if (item.song.kind==='file' && pcm) {
       const vocal=vocalCache.current.get(item.song.id)
-      next={...item,song:withVocalCues(item.song,vocal ?? pcm,!!vocal)}
+      if (vocal) next=markRests(item,vocal)
+      next={...next,song:withVocalCues(next.song,vocal ?? pcm,!!vocal)}
     }
     change(next);setNotice('');reload(n=>n+1);setDialog(undefined)
   }

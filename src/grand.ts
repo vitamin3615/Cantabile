@@ -39,7 +39,7 @@ export function pedalChanges(accompaniment: readonly Note[], bpm: number): numbe
 export function perform(song: Song, shift: number): Strike[] {
   const accompaniment = song.accompaniment ?? []
   const sung = song.phrases.flatMap((p) => p.notes)
-  const between = (song.guide ?? []).filter((n) => !song.phrases.some((p) => n.end > p.start + 0.01 && n.start < p.end - 0.01))
+  const between = (song.guide ?? []).filter((n) => n.unsung || !song.phrases.some((p) => n.end > p.start + 0.01 && n.start < p.end - 0.01))
   const usual = (part: readonly Note[]) => {
     const levels = part.map((n) => n.velocity ?? 0).filter(Boolean).sort((a, b) => a - b)
     return levels[levels.length >> 1] ?? 0

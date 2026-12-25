@@ -3,7 +3,8 @@ import { describe, it } from 'node:test'
 import { accompaniment, addMelody, blockSize, splitBacking } from '../src/backing'
 import { findActivePhraseIndex, hasQuickSubdivision, lyricProgress, phraseSubdivisions } from '../src/Karaoke'
 import type { Entry } from '../src/lesson'
-import { audioOffset, autoOffset, syncLyrics, vocalOffset, withVocalCues } from '../src/lyrics'
+import { audioOffset, autoOffset, markRests, retime, syncLyrics, vocalOffset, withVocalCues } from '../src/lyrics'
+import { perform } from '../src/grand'
 import type { Phrase, Song } from '../src/types'
 
 describe('backing audio helpers', () => {
@@ -343,5 +344,51 @@ describe('karaoke lyric timing', () => {
     assert.equal(syncLyrics(synced, vocal), synced, 'lyrics are checked only once')
     const manual: Entry = { ...entry, lyrics: { source: 'Manual', timing: 'line' } }
     assert.equal(syncLyrics(manual, vocal), manual, 'timing the singer entered stays as it is')
+  })
+
+  it('hides notes where nobody sings, and still plays them on the sheet music piano', () => {
+    const sr = 16000, duration = 40
+    /** Add a 440 Hz tone from a to b seconds, with a 0.1 s hiss like a consonant at each time in hiss. */
+    const sound = (pcm: Float32Array, a: number, b: number, hiss: number[]) => {
+      for (let i = a * sr; i < b * sr; i++) pcm[i] = 0.3 * Math.sin(2 * Math.PI * (hiss.some((t) => i >= t * sr && i < (t + 0.1) * sr) ? 5000 : 440) * i / sr)
+      return pcm
+    }
+    const each = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i)
+    // Two sung lines with a 1.5 s breath in the first, then a 22 s solo that the catalog counts as part of that line.
+    const voice = () => {
+      const pcm = new Float32Array(sr * duration)
+      for (const [a, b] of [[2, 5], [7, 9], [31, 38]] as const) sound(pcm, a, b, each(a, b))
+      return pcm
+    }
+    // In the middle of the solo an instrument leaks into the vocals, with a drum hit but no consonants.
+    const vocal = sound(voice(), 14, 24, [19])
+    const guide = each(1, 39).map((start) => ({ start, end: start + 1, midi: 60 + start % 5 }))
+    const lines = [{ start: 2, end: 31, text: 'First line' }, { start: 31, end: 40, text: 'Second line' }]
+    const entry: Entry = {
+      song: { id: 'x', kind: 'file', title: 'x', artist: '', bpm: 60, duration, guide,
+        score: { format: 'mid', name: 'x.mid', bpm: 60, meter: [4, 4], key: 0, octave: 0 },
+        phrases: lines.map((l) => ({ ...l, notes: guide.filter((n) => n.start >= l.start && n.start < l.end) })) },
+      history: [], method: 'score',
+    }
+    const marked = markRests(entry, vocal)
+    const shown = (e: Entry['song']) => e.phrases.flatMap((p) => p.notes.map((n) => n.start))
+    assert.deepEqual(shown(marked.song).filter((t) => t > 9 && t < 30), [], 'the solo shows no guide')
+    assert.deepEqual(shown(marked.song).filter((t) => t < 9 || (t > 30 && t < 38)), [...each(2, 9), ...each(31, 38)], 'sung notes stay, also across a short breath')
+    assert.equal(marked.mapRevision, 1, 'old takes are not compared with the changed melody')
+    assert.equal(markRests(marked, vocal), marked, 'opening the song again changes nothing')
+    const strikes = (e: Entry) => perform(e.song, 0).map((s) => [s.start, s.midi])
+    assert.deepEqual(strikes(marked), strikes(entry), 'the piano plays the solo as before')
+    assert.deepEqual(shown(retime(marked.song, [{ line: 1, time: 31.4 }])).filter((t) => t > 9 && t < 30), [], 'Fix timing does not bring the solo back')
+
+    // The singer holds the last note of the first line for 6 s.
+    const held = markRests(entry, sound(sound(voice(), 9, 14, []), 16, 24, []))
+    assert.deepEqual(shown(held.song).filter((t) => t > 8 && t < 30), each(9, 15), 'a long last note stays until the voice stops')
+    const adlib = markRests(entry, sound(voice(), 14, 24, each(14, 24)))
+    assert.deepEqual(shown(adlib.song).filter((t) => t > 9 && t < 30), each(13, 25), 'singing that the lyrics leave out keeps its notes, and those right beside it')
+    const { score: _score, ...plain } = entry.song
+    assert.deepEqual(shown(markRests({ ...entry, song: plain, method: 'estimated' }, vocal).song), shown(marked.song), 'songs without sheet music follow the same rule')
+    const wordless = markRests({ ...entry, song: { ...entry.song, phrases: [[1, 10], [10, 13], [13, 25], [25, 30], [30, 39]].map(([start, end]) => (
+      { start: start!, end: end!, text: '', notes: guide.filter((n) => n.start >= start! && n.start < end!) })) } }, vocal)
+    assert.deepEqual(wordless.song.phrases.map((p) => p.start), [1, 13, 30], 'without lyrics only silent lines are removed')
   })
 })

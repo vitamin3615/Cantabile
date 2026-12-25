@@ -1,5 +1,5 @@
-// velocity is the written loudness (1-127) of a sheet music note.
-export interface Note { start: number; end: number; midi: number; velocity?: number }
+// velocity is the written loudness (1-127) of a sheet music note. unsung marks a note where nobody sings.
+export interface Note { start: number; end: number; midi: number; velocity?: number; unsung?: boolean }
 export interface Phrase { start: number; end: number; text: string; notes: Note[]; words?: LyricWord[]; cues?: LyricWord[]; singEnd?: number }
 export interface LyricQuery { title:string; artist:string; duration:number }
 export interface LyricCandidate {

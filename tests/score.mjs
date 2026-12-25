@@ -319,13 +319,13 @@ try {
   // Two quick syllables both keep their label under the bar.
   await page.waitForFunction(() => [...document.querySelectorAll('.cantabile-stage__bar-word')].map((e) => e.textContent).join('') === '讓我')
 
-  // 6. Catalog lyrics that are 2.75 s late move back onto the singing once the vocals are separated.
+  // 6. Once the vocals are separated, catalog lyrics that are 2.75 s late move back onto the singing, and a written solo leaves the guide.
   const sungLines = [1.2, 5.9, 11.8, 15.1, 21.6, 27.4, 31]
   await page.evaluate((starts) => {
     const library = JSON.parse(localStorage.getItem('library')), entry = library.at(-1)
     entry.song.duration = 40
-    entry.song.guide = starts.map((start) => ({ start, end: start + 2, midi: 62 }))
-    entry.song.phrases = starts.map((start, i) => ({ start: start + 2.75, end: (starts[i + 1] ?? 35) + 2.75, text: '讓我', notes: [] }))
+    entry.song.guide = [...starts, 36].map((start) => ({ start, end: start + 2, midi: 62 }))
+    entry.song.phrases = starts.map((start, i) => ({ start: start + 2.75, end: (starts[i + 1] ?? 40) + (i < 6 ? 2.75 : 0), text: '讓我', notes: [] }))
     entry.lyrics = { source: 'LRCLIB', timing: 'line' }
     entry.method = 'score'
     localStorage.setItem('library', JSON.stringify(library))
@@ -343,8 +343,9 @@ try {
     assert(Math.abs(p.start - sungLines[i]) <= 0.1, `line ${i} at ${p.start}, sung at ${sungLines[i]}`)
     assert.equal(p.notes.length, 1)
   })
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('library')).at(-1).song.guide.filter((n) => n.unsung).map((n) => n.start)), [36])
   assert.deepEqual(errors, [])
-  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice, late lyrics).')
+  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice, late lyrics, hidden solo).')
 } finally {
   await app.close()
 }
