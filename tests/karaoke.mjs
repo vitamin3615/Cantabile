@@ -137,6 +137,12 @@ try {
   assert(Math.abs(frequency-392)<5,'expected shifted stereo at 392 Hz, got '+frequency)
   await click('Next lyric')
   await page.waitForFunction(()=>document.querySelector('.performance-lyrics__meta').textContent.includes('Line 2'))
+  // The studio's content is narrower than a large window, but Karaoke must fill it.
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1900,1000))
+  await page.waitForFunction(()=>innerWidth>1800)
+  const wide=await page.locator('dialog.performance').evaluate(d=>({left:d.getBoundingClientRect().left,
+    gap:innerWidth-d.getBoundingClientRect().right,overflowX:d.scrollWidth-d.clientWidth}))
+  assert.deepEqual(wide,{left:0,gap:0,overflowX:0})
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1030,730))
   await page.waitForTimeout(350)
   const layout=await page.evaluate(()=>{
