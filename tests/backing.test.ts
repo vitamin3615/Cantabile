@@ -359,6 +359,8 @@ describe('karaoke lyric timing', () => {
     const shifted = mapLines({ ...entry.song, phrases: [] }, worded, -1.25)
     assert.deepEqual(shifted.map((p) => !!p.words), [false, false, false, true])
     assert.ok(Math.abs(shifted[3]!.words![0]!.start - 11.52) < 0.001)
+    const uploaded = syncLyrics({ ...entry, lyrics: { source: 'File', timing: 'line' } }, vocal)
+    assert.deepEqual(uploaded.song, synced.song, 'an uploaded sheet is checked like a catalog sheet')
     const manual: Entry = { ...entry, lyrics: { source: 'Manual', timing: 'line' } }
     assert.equal(syncLyrics(manual, vocal), manual, 'timing the singer entered stays as it is')
   })

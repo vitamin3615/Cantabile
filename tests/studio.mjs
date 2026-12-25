@@ -50,7 +50,7 @@ try {
   await click('Studio')
   for(const f of [input,...process.argv.slice(2)]) {
     await click('Add song')
-    await page.locator('[type=file]').setInputFiles(f)
+    await page.getByLabel('Choose song').setInputFiles(f)
     await page.locator('dialog textarea').fill('[00:00.00] First line\n[00:06.00] Second line')
     await click('Create lesson')
     await page.waitForSelector('dialog[open]',{state:'detached',timeout:5000}).catch(async()=>{

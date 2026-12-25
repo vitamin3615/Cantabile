@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AudioLines, Check, Headphones, LoaderCircle, Maximize2, Minimize2, MicOff, MicVocal, Pause, Piano, Play, RotateCcw,
   SkipBack, SkipForward, Upload, Volume2, VolumeX, X } from 'lucide-react'
 import type { BackingTrack, Song } from './types'
+import { mediaAccept } from './formats'
 import { clock, media } from './lesson'
 import { keyLabel } from './PracticeKey'
 import { message } from './Dialogs'
@@ -341,7 +342,7 @@ export function Performance({song,shift,raw,speed,close,find,onVocalGuide}:{
               ? <span className="performance-prep" role="status"><LoaderCircle className="spin"/>Preparing backing · {Math.round(bgProgress*100)}%</span>
               : <button disabled={!idle} onClick={()=>void prepare(undefined,0)}><AudioLines/>Remove vocals</button>)}
             {song.kind!=='demo' && song.kind!=='score' && <button disabled={!idle} onClick={()=>file.current?.click()}><Upload/>{backing?.kind==='instrumental'?'Change instrumental':'Add instrumental'}</button>}
-            <input type="file" hidden ref={file} aria-label="Instrumental file" accept=".mp3,.mp4,.m4a,.wav" onChange={e=>{
+            <input type="file" hidden ref={file} aria-label="Instrumental file" accept={mediaAccept} onChange={e=>{
               const upload=e.target.files?.[0];e.target.value=''
               if (upload) void prepare(upload)
             }}/>

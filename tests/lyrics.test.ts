@@ -4,9 +4,9 @@ import { analyze } from '../src/analysis'
 import { demo } from '../src/demo'
 import { findActivePhraseIndex, lyricProgress } from '../src/Karaoke'
 import { lineProgress } from '../src/lineProgress'
-import { align, asLrc, autoOffset, correctedGuide, fromHit, mapLines, readLrc, remap, retime, snapToVoice, timeTag, timing, voiceRises, withGuide } from '../src/lyrics'
-import { embeddedText } from '../src/songInfo'
-import { sampleRate } from '../src/lesson'
+import { align, asLrc, autoOffset, correctedGuide, fromHit, mapLines, readLrc, remap, retime, snapToVoice, tidySheet, timeTag, timing, voiceRises, withGuide } from '../src/lyrics'
+import { embeddedText, fileInfo, readLyricFile } from '../src/songInfo'
+import { sampleRate, wav } from '../src/lesson'
 import type { Entry } from '../src/lesson'
 import type { LineResult, LyricHit, Point, Song } from '../src/types'
 
@@ -107,6 +107,46 @@ test('synchronized MP3 tags keep both line-only and word boundaries',()=>{
   assert.equal(flat,'[00:00.00]Clear\n[00:06.00]Sky')
   const split=embeddedText([{text:'Clear ',timestamp:0},{text:'sky',timestamp:2000},{text:'\nMoon',timestamp:6000}])
   assert.equal(align(guide,split)[0].words?.[1].start,2)
+})
+
+test('a WAV tag that is not readable text gives way to the filename',async()=>{
+  /** Build a RIFF chunk, padded to an even length. */
+  const chunk=(id:string,data:Uint8Array)=>{
+    const head=Buffer.alloc(8)
+    head.write(id,'ascii');head.writeUInt32LE(data.length,4)
+    return Buffer.concat([head,data,Buffer.alloc(data.length%2)])
+  }
+  /** Read the tags of a silent WAV file with this title in its INFO list. */
+  const read=(title:string)=>{
+    const list=chunk('LIST',Buffer.concat([Buffer.from('INFO'),chunk('INAM',Buffer.from(title+'\0'))]))
+    const sound=wav(new Float32Array(1600)).bytes
+    const body=Buffer.concat([sound.subarray(8),list])
+    return fileInfo(new File([chunk('RIFF',body)],'周杰倫 - 楓.wav',{type:'audio/wav'}))
+  }
+  const garbled=await read('楓')
+  assert.deepEqual([garbled.title,garbled.artist],['楓','周杰倫'])
+  assert.equal((await read('Maple')).title,'Maple')
+})
+
+test('an uploaded sheet keeps one line per time, in order, and counts what it leaves out',()=>{
+  const translated=tidySheet('A heading\n[ti:Song]\n[00:07.00]World\n[00:01.00]Hello\n[00:01.00]你好\n[00:07.02]世界\nno time')
+  assert.deepEqual(translated,{text:'[ti:Song]\n[00:01.00]Hello\n[00:07.00]World',left:4})
+  assert.deepEqual(align(guide,translated.text).map(p=>p.text),['Hello','World'])
+  assert.equal(tidySheet('[00:08.00][00:02.00]Chorus\n[00:05.00]\n[00:05.00]Verse').text,'[00:02.00]Chorus\n[00:05.00]Verse\n[00:08.00]Chorus')
+  const worded='[00:01.00]<00:01.00>One <00:02.00>two\n[00:06.00]Three'
+  assert.deepEqual(tidySheet(worded),{text:worded,left:0})
+  assert.deepEqual(tidySheet(' Plain\r\n\r\nwords '),{text:'Plain\nwords',left:0})
+})
+
+test('lyric files open in UTF-8, UTF-16, GBK, Big5 and Western encodings',async()=>{
+  const read=async(bytes:Uint8Array<ArrayBuffer>)=>(await readLyricFile(new File([bytes],'x.lrc'))).text
+  const sheet='[00:01.00]我的心\n[00:06.00]在等你'
+  assert.equal(await read(Buffer.from('\ufeff'+sheet)),sheet)
+  assert.equal(await read(Buffer.from('\ufeff'+sheet,'utf16le')),sheet)
+  assert.equal(await read(Buffer.from('5b30303a30312e30305dced2b5c4d0c40a5b30303a30362e30305dd4dab5c8c4e3','hex')),sheet)
+  assert.equal(await read(Buffer.from('5b30303a30312e30305da7daaabaa4df0a5b30303a30362e30305da662b5a5a741','hex')),sheet)
+  assert.equal(await read(Buffer.from('Déjà vu','latin1')),'Déjà vu')
+  await assert.rejects(read(Buffer.from('[ti:]\n[00:01.00]\n')),/No lyrics were found/)
 })
 
 /** Generate synthetic voiced frames from an exact melody, with an optional pitch error on the second line. */

@@ -11,6 +11,7 @@ declare global {
       player(): Promise<string>
       lyrics(title:string, artist:string): Promise<LyricHit[]>
       videoDetails(id:string): Promise<{title:string; artist:string}>
+      convert(file:File): Promise<Uint8Array<ArrayBuffer>>
       separate(job:string, block:Float32Array): Promise<Float32Array>
       endSeparation(job:string): Promise<void>
     }

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { CoachRequest, LessonRequest, PdfScoreRequest } from '../src/types'
 
 if (process.isMainFrame) contextBridge.exposeInMainWorld('studio', {
@@ -9,6 +9,7 @@ if (process.isMainFrame) contextBridge.exposeInMainWorld('studio', {
   readScore: (request: PdfScoreRequest) => ipcRenderer.invoke('readScore', request),
   lyrics: (title:string, artist:string) => ipcRenderer.invoke('lyrics', title, artist),
   videoDetails: (id:string) => ipcRenderer.invoke('videoDetails', id),
+  convert: (file:File) => ipcRenderer.invoke('convert', webUtils.getPathForFile(file)),
   separate: (job:string, block:Float32Array) => ipcRenderer.invoke('separate', job, block),
   endSeparation: (job:string) => ipcRenderer.invoke('endSeparation', job),
   player: () => ipcRenderer.invoke('player')

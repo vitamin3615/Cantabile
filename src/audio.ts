@@ -15,10 +15,15 @@ export function scan<T extends Point[] | Lesson>(pcm: Float32Array, title?: stri
   }).finally(() => worker.terminate())
 }
 
-/** Decode an audio or video blob for stereo accompaniment. Duplicate mono sources into both channels. */
+/** Decode an audio or video blob to stereo. Duplicate mono sources into both channels. */
 export async function decodeMusic(file:Blob):Promise<Stereo> {
   const ctx = new OfflineAudioContext(2,1,musicRate)
-  const audio=await ctx.decodeAudioData(await file.arrayBuffer())
+  let audio=await ctx.decodeAudioData(await file.arrayBuffer()).catch(error=>{
+    if (!(file instanceof File)) throw error
+  })
+  // Chromium cannot read every format. In surround sound the singer is mostly in the center channel, so it needs a downmix.
+  if (!audio || (file instanceof File && audio.numberOfChannels>2))
+    audio=await ctx.decodeAudioData((await window.studio.convert(file as File)).slice().buffer)
   if (audio.duration < .4) throw new Error('This track is too short. Choose a song with audio.')
   return [audio.getChannelData(0),audio.getChannelData(audio.numberOfChannels>1?1:0)]
 }

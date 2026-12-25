@@ -78,6 +78,39 @@ export function readLrc(text:string,duration:number):LyricLine[] {
   return lines
 }
 
+/**
+ * Put a downloaded lyric sheet in time order for editing. Lines without a time of their own are left out and counted:
+ * headings, translations and credits that share a time with the line before them.
+ */
+export function tidySheet(text:string) {
+  const rows=text.split(/\r\n?|\n/).map(row=>row.trim()).filter(Boolean)
+  if (!isTimed(text)) return {text:rows.join('\n'),left:0}
+  const tags=rows.filter(row=>/^\[[a-z]+:/i.test(row))
+  const timed:{at:number; tag:string; words:string}[]=[]
+  let left=0
+  for (const row of rows) {
+    if (tags.includes(row)) continue
+    const [,first,repeats,words]=/^(\[\d+:[\d.:]+\])\s*((?:\[\d+:[\d.:]+\]\s*)*)(.*)$/.exec(row) ?? []
+    if (!first) {left++;continue}
+    // Word times belong to the first time of a repeated line, so that line stays whole.
+    const whole=/<\d+:/.test(words)
+    for (const tag of whole ? [first+repeats] : [first,...repeats.match(/\[[^\]]+\]/g) ?? []]) {
+      const [,minutes,rest]=stamp.exec(tag) ?? []
+      if (!minutes) throw new Error('Cannot read the time '+tag+' in this file.')
+      timed.push({at:seconds(minutes,rest),tag,words})
+    }
+  }
+  timed.sort((a,b)=>a.at-b.at)
+  const lines:typeof timed=[]
+  for (const line of timed) {
+    const last=lines.at(-1)
+    if (!last || line.at-last.at>=.05) lines.push(line)
+    else if (!last.words) lines[lines.length-1]=line
+    else if (line.words) left++
+  }
+  return {text:[...tags,...lines.map(line=>line.tag+line.words)].join('\n'),left}
+}
+
 /** Repartition the song guide around timed lyrics. Positive offsets move the lyrics later than the audio. */
 export function mapLines(song:Song, lines:LyricLine[], offset=0):Phrase[] {
   if (!lines.length) throw new Error('No sung lines were found.')
@@ -462,10 +495,10 @@ export function audioOffset(pcm:Float32Array, lines:LyricLine[], vocal?:Float32A
   return (vocal && vocalOffset(vocal,lines)) ?? autoOffset(pcm,lines)
 }
 
-/** Check catalog line times against the separated vocals once, moving every line when they are clearly early or late. */
+/** Check line times from the catalog or a file against the separated vocals once, moving every line when they are clearly early or late. */
 export function syncLyrics(entry:Entry, vocal:Float32Array):Entry {
   const {song,lyrics}=entry
-  if (lyrics?.source!=='LRCLIB' || lyrics.timing!=='line') return entry
+  if (!lyrics || !['LRCLIB','File'].includes(lyrics.source) || lyrics.timing!=='line') return entry
   // Songs saved before 2026-12-25 can be marked as checked although credits at the start, within reach of a shift, blocked it.
   const second=song.phrases[1]?.start ?? Infinity
   if (lyrics.synced && second>=5) return entry

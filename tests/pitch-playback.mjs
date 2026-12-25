@@ -65,7 +65,7 @@ try {
   await click('Skip for now')
   await page.evaluate(capturePlayback)
   await click('Add song')
-  await page.locator('[type=file]').setInputFiles(input)
+  await page.getByLabel('Choose song').setInputFiles(input)
   await page.locator('dialog textarea').fill('[00:00.00] Sing along\n[00:02.50] Again')
   await click('Create lesson')
   await page.locator('dialog').waitFor({state:'detached'})

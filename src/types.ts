@@ -9,7 +9,7 @@ export interface LyricCandidate {
 export interface LyricWord { start:number; end:number; text:string }
 export interface LyricLine { start:number; end?:number; text:string; words?:LyricWord[] }
 export interface LyricHit extends LyricCandidate { lyrics:string; lines?:LyricLine[] }
-export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'; timing:'word'|'line'|'estimated'; synced?:boolean }
+export interface LyricInfo { source:'LRCLIB'|'Embedded'|'Gemini'|'Manual'|'File'; timing:'word'|'line'|'estimated'; synced?:boolean }
 export interface LineMark { line:number; time:number }
 export interface LineResult { index:number; pitch:number|null; timing:number|null; coverage:number }
 export interface Lesson { title: string; artist: string; bpm: number; phrases: Phrase[]; duration?: number }

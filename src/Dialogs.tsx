@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { FileAudio, Link, LoaderCircle, Piano, Square, Trash2, Upload, X } from 'lucide-react'
+import { mediaAccept } from './formats'
 import { align, asLrc, clock, media, sampleRate, wav, youtubeId } from './lesson'
 import type { Entry } from './lesson'
 import type { Lesson, LyricHit, LyricInfo, ParsedScore, Point, Song, Stereo } from './types'
 import { inferSong } from './lyricMatch'
-import { fileInfo, lookup } from './songInfo'
+import { fileInfo, lookup, readLyricFile } from './songInfo'
 import { applyScore, audioOffset, correctedGuide, fromHit, isTimed, mapLines, readLrc, timing, withGuide } from './lyrics'
 import type { Settings } from './bridge'
 import { Video } from './Video'
@@ -73,6 +74,27 @@ async function readScoreFile(file:File):Promise<ParsedScore> {
     kind === 'eop' ? readEop(bytes, file.name) : readMidi(bytes, file.name)
 }
 
+/** Pick an .lrc or .txt lyric file and hand its text to the lyric box. */
+function LyricFile({use}: {use:(text:string)=>void}) {
+  const [note,setNote] = useState('')
+  const [error,setError] = useState('')
+  /** Read the chosen file and say what was left out of it. */
+  async function read(file:File) {
+    try {
+      const {text,left}=await readLyricFile(file)
+      use(text);setError('')
+      setNote(file.name+(left ? ` · ${left} extra line${left===1?'':'s'} without ${left===1?'its':'their'} own time left out` : ''))
+    } catch(e) {setNote('');setError(message(e))}
+  }
+  return <>
+    <label className="text pick-file"><Upload/>Upload .lrc or .txt
+      <input type="file" aria-label="Upload lyrics" accept=".lrc,.txt" onChange={e=>{const next=e.target.files?.[0];if (next) void read(next);e.target.value=''}}/>
+    </label>
+    {note && <small role="status">{note}</small>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </>
+}
+
 /** Import a recording, sheet music score (.eop, .mid, .pdf), or public video into the studio library. */
 export function ImportSong({config,add,openSettings}: {
   config:Settings; add:(entry:Entry,pcm?:Float32Array,notice?:string,choose?:boolean,stereo?:Stereo)=>void
@@ -92,6 +114,7 @@ export function ImportSong({config,add,openSettings}: {
   const [titleEdit,setTitle] = useState<string>()
   const [artistEdit,setArtist] = useState<string>()
   const [lyrics,setLyrics] = useState('')
+  const [uploaded,setUploaded] = useState('')
   const [auto,setAuto] = useState(localStorage.getItem('findLyrics')!=='off')
   const [ai,setAI] = useState(config.enabled)
   const [busy,setBusy] = useState('')
@@ -107,6 +130,7 @@ export function ImportSong({config,add,openSettings}: {
     : inferSong(info.title, info.artist)
   const title=titleEdit??suggested.title
   const artist=artistEdit??suggested.artist
+  const given:LyricInfo['source']=lyrics && lyrics===uploaded ? 'File' : 'Manual'
   const supplied=lyrics.trim() || (local && !scoreKind && tags?.lyrics) || ''
   useEffect(()=>()=>{active.current=false},[])
   useEffect(()=>{
@@ -164,7 +188,7 @@ export function ImportSong({config,add,openSettings}: {
         let choose = false
         if (supplied) {
           song.phrases = align(song, supplied)
-          source = { source: 'Manual', timing: timing(song.phrases, isTimed(supplied) || song.phrases.some(p => p.words?.length)) }
+          source = { source: given, timing: timing(song.phrases, isTimed(supplied) || song.phrases.some(p => p.words?.length)) }
         } else if (parsed.lyrics?.length) {
           const placed = placeLyrics(parsed.melody, parsed.lyrics.map(text => ({ text })), parsed.bpm, parsed.duration)
           if (placed.lines.length) {
@@ -254,7 +278,7 @@ export function ImportSong({config,add,openSettings}: {
       if (supplied) {
         try {
           song.phrases=align(song,supplied)
-          source={source:lyrics.trim()?'Manual':'Embedded',timing:timing(song.phrases,isTimed(supplied))}
+          source={source:lyrics.trim()?given:'Embedded',timing:timing(song.phrases,isTimed(supplied))}
         } catch(e) {
           if (lyrics.trim()) throw e
           if (!mappedByAI && tags?.plain) {
@@ -298,8 +322,8 @@ export function ImportSong({config,add,openSettings}: {
         <Upload size={24}/><b>{file?.name || 'Choose a file or drop it here'}</b>
         <small>{reading?'Reading file…':parsedScore
           ? `${parsedScore.melody.length} melody · ${parsedScore.accompaniment.length} accompaniment · ${clock(parsedScore.duration)} · ${parsedScore.bpm} BPM`
-          : 'MP3, MP4, M4A, WAV or sheet music (.eop, .mid, .pdf)'}</small>
-        <input type="file" aria-label="Choose song" accept=".mp3,.mp4,.wav,.m4a,.eop,.mid,.midi,.pdf" onChange={e=>select(e.target.files?.[0])}/>
+          : 'MP3, FLAC, WAV, M4A, OGG, WMA, APE, MP4 and more, or sheet music (.eop, .mid, .pdf)'}</small>
+        <input type="file" aria-label="Choose song" accept={mediaAccept+',.eop,.mid,.midi,.pdf'} onChange={e=>select(e.target.files?.[0])}/>
       </label> : <>
         <input type="url" aria-label="YouTube URL" placeholder="Paste a public YouTube link" value={link}
           onChange={e=>{setLink(e.target.value);setInfo({duration:0,title:'',artist:''});setDuration(undefined);reset()}}/>
@@ -337,12 +361,15 @@ export function ImportSong({config,add,openSettings}: {
       <div className="field">
         <label className="row spread">Find timed lyrics automatically<input type="checkbox" role="switch"
           checked={auto} onChange={e=>{setAuto(e.target.checked);localStorage.setItem('findLyrics',e.target.checked?'on':'off')}}/></label>
-        <small>{supplied ? lyrics.trim()?'Pasted lyrics take priority. Online lookup skipped.':'Using lyrics stored in the file. Online lookup skipped.' :
-          auto?'Sends only title and artist to LRCLIB when you create this lesson.':'Online lookup is off. Embedded and pasted lyrics still work.'}</small>
+        <small>{supplied ? lyrics.trim()?'Your lyrics take priority. Online lookup skipped.':'Using lyrics stored in the file. Online lookup skipped.' :
+          auto?'Sends only title and artist to LRCLIB when you create this lesson.':'Online lookup is off. Embedded, uploaded and pasted lyrics still work.'}</small>
       </div>
-      <label className="field">Lyrics · optional
-        <textarea rows={2} value={lyrics} onChange={e=>setLyrics(e.target.value)} placeholder="Paste lyrics or [00:00.00] timed lines to use your own"/>
-      </label>
+      <div className="field">
+        <label className="field">Lyrics · optional
+          <textarea rows={2} value={lyrics} onChange={e=>setLyrics(e.target.value)} placeholder="Paste lyrics or [00:00.00] timed lines to use your own"/>
+        </label>
+        <LyricFile use={text=>{setLyrics(text);setUploaded(text)}}/>
+      </div>
       {(scoreKind === 'pdf' || sheetKind === 'pdf') && config.enabled && <small>The PDF is sent to Google Gemini to read the printed notes and lyrics.</small>}
       {isPdfBlocked && <div role="alert" className="error">Reading PDF sheet music needs Gemini. Enable Gemini in Settings, or import an .eop / .mid score file offline.
         {openSettings && <> <button type="button" className="text" onClick={openSettings}>Open Settings</button></>}
@@ -361,6 +388,7 @@ export function ImportSong({config,add,openSettings}: {
 /** Edit the song tempo and time-coded lyric lines, preserving the original recorded reference. */
 export function EditLyrics({song,pcm,vocal,save}: {song:Song; pcm?:Float32Array; vocal?:Float32Array; save:(s:Song,edited?:LyricInfo)=>void}) {
   const [text,setText] = useState(asLrc(song))
+  const [uploaded,setUploaded] = useState('')
   const [error,setError] = useState('')
   const [bpm,setBpm] = useState(song.bpm)
   const [offset,setOffset] = useState(0)
@@ -388,12 +416,15 @@ export function EditLyrics({song,pcm,vocal,save}: {song:Song; pcm?:Float32Array;
       const aligned=align(corrected,text)
       const next=offset ? mapLines(corrected,aligned,offset) : aligned
       const edited=text!==asLrc(song) || !!offset
-      save(withGuide({...corrected,bpm},next), edited ? {source:'Manual',timing:timing(next,isTimed(text))} : undefined)
+      save(withGuide({...corrected,bpm},next), edited ? text===uploaded ?
+        // Timing the singer has shifted must not be moved again later.
+        {source:'File',timing:timing(next,isTimed(text)),synced:!!offset} : {source:'Manual',timing:timing(next,isTimed(text))} : undefined)
     } catch(e) {setError(message(e))}
   }
   return <div className="form">
     <label className="row spread">Tempo in BPM<input type="number" min="30" max="240" value={bpm||''} onChange={e=>setBpm(+e.target.value)}/></label>
     <label className="field">One phrase per line<textarea aria-label="Timed lyrics" rows={10} value={text} onChange={e=>setText(e.target.value)}/></label>
+    <LyricFile use={next=>{setText(next);setUploaded(next);setOffset(0);setError('')}}/>
     <small>Use [mm:ss.xx] to set each start. Plain text keeps existing timings for the same line count. Other counts use an estimate.</small>
     <Offset seconds={offset} set={setOffset} onSync={pcm && isTimed(text) ? ()=>{
       try { setOffset(audioOffset(pcm,readLrc(text,song.duration),vocal)); setError('') }

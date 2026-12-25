@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { coach, createLesson, readPdfScore } from './gemini'
 import { findLyrics, videoDetails } from './lyrics'
 import { endSeparation, separate } from './instrumental'
+import { convert } from './convert'
 
 app.setName('Cantabile')
 const page = join(__dirname, '../dist/index.html')
@@ -97,6 +98,7 @@ function start() {
   handle('player', playerUrl)
   handle('lyrics', (title, artist) => findLyrics(title, artist, app.getVersion()))
   handle('videoDetails', videoDetails)
+  handle('convert', convert)
   handle('separate', separate)
   handle('endSeparation', endSeparation)
   win.webContents.on('did-start-loading',()=>endSeparation())

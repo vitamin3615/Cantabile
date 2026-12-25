@@ -1,3 +1,4 @@
+import { mediaTypes } from './formats'
 import type { LyricCandidate, LyricQuery } from './types'
 
 const TOPIC_END = /\s*[-–—―－|]\s*(?:topic|トピック|主题|主題)\s*$/i
@@ -162,7 +163,7 @@ function parseTrack(title: string, artist: string, album = '') {
 export function inferSong(label: string, artist?: string): { title: string; artist: string } {
   const isTopic = TOPIC_END.test(artist ?? ''),
     given = cleanArtist(artist ?? ''),
-    ext = /\.(?:mp3|m4a|flac|wav|ogg|opus|aac|wma|mp4|webm|mkv|mov|avi|aiff?|alac)$/i
+    ext = new RegExp('\\.(?:'+mediaTypes.join('|')+')$','i')
   /** Strip quotation marks around one title while keeping a version suffix. */
   const unwrap = (t: string) =>
     t

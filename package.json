@@ -13,7 +13,7 @@
     "test": "tsx --test tests/*.test.ts",
     "package": "npm run build && node node_modules/electron/install.js && electron-builder --win dir --publish never",
     "installer": "npm run package && electron-builder --prepackaged release/win-unpacked --win nsis --x64 --publish never",
-    "smoke": "npm run build && tsx tests/studio.mjs && tsx tests/voice.mjs && tsx tests/pitch-playback.mjs && tsx tests/lyrics.mjs && tsx tests/karaoke.mjs && tsx tests/score.mjs && tsx tests/restart.mjs"
+    "smoke": "npm run build && tsx tests/studio.mjs && tsx tests/voice.mjs && tsx tests/pitch-playback.mjs && tsx tests/lyrics.mjs && tsx tests/karaoke.mjs && tsx tests/score.mjs && tsx tests/formats.mjs && tsx tests/restart.mjs"
   },
   "build": {
     "appId": "studio.cantabile.desktop",
@@ -32,6 +32,13 @@
         "filter": [
           "htdemucs.onnx",
           "LICENSE.txt"
+        ]
+      },
+      {
+        "from": "bin",
+        "to": "bin",
+        "filter": [
+          "ffmpeg.exe"
         ]
       },
       {

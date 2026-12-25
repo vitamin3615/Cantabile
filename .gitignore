@@ -6,4 +6,5 @@ reports/
 .env*
 .DS_Store
 models/*.onnx
+bin/
 models/*.download
