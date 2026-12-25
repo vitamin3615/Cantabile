@@ -82,6 +82,9 @@ export function readLrc(text:string,duration:number):LyricLine[] {
 export function mapLines(song:Song, lines:LyricLine[], offset=0):Phrase[] {
   if (!lines.length) throw new Error('No sung lines were found.')
   const starts=lines.map(line=>Math.max(0,line.start+offset))
+  // Credits often start a sheet. Those that a shift pushes off the recording share the time before the first line left on it.
+  const early=lines.filter(line=>line.start+offset<0).length
+  for (let i=1;i<early;i++) starts[i]=starts[early]*i/early
   const unchanged=lines.length===song.phrases.length && starts.every((s,i)=>Math.abs(s-song.phrases[i].start)<=.0051)
   const notes=(song.guide??song.phrases.flatMap(p=>p.notes)).filter(n=>!n.unsung)
   let cursor=0
@@ -89,11 +92,12 @@ export function mapLines(song:Song, lines:LyricLine[], offset=0):Phrase[] {
     const original=unchanged ? song.phrases[i] : undefined
     const start=original?.start ?? starts[i]
     const next=starts[i+1] ?? song.duration
-    const stop=line.end===undefined ? original?.end ?? next : line.end+offset
+    const pushed=i<early && (early>1 || line.end!==undefined && line.end+offset<.05)
+    const stop=line.end===undefined || pushed ? original?.end ?? next : line.end+offset
     const end=Math.min(stop,song.duration,original && line.end===undefined ? original.end : next)
     if (!Number.isFinite(start+end) || end-start<.05 || starts[i]>=song.duration) throw new Error(badTime)
     const text=line.text.trim()
-    const words=line.words?.length ? line.words.map(w=>({...w,start:Math.max(start,w.start+offset),end:Math.min(end,w.end+offset)})) :
+    const words=line.words?.length && !pushed ? line.words.map(w=>({...w,start:Math.max(start,w.start+offset),end:Math.min(end,w.end+offset)})) :
       original?.text===text && original.end===end ? original.words : undefined
     if (words && (words.map(w=>w.text).join('').trim()!==text ||
       words.some((w,j)=>!Number.isFinite(w.start+w.end) || w.end<=w.start || (j>0 && words[j-1].end>w.start+.001))))
@@ -461,13 +465,17 @@ export function audioOffset(pcm:Float32Array, lines:LyricLine[], vocal?:Float32A
 /** Check catalog line times against the separated vocals once, moving every line when they are clearly early or late. */
 export function syncLyrics(entry:Entry, vocal:Float32Array):Entry {
   const {song,lyrics}=entry
-  if (lyrics?.source!=='LRCLIB' || lyrics.timing!=='line' || lyrics.synced) return entry
-  const checked={...lyrics,synced:true}
+  if (lyrics?.source!=='LRCLIB' || lyrics.timing!=='line') return entry
+  // Songs saved before 2026-12-25 can be marked as checked although credits at the start, within reach of a shift, blocked it.
+  const second=song.phrases[1]?.start ?? Infinity
+  if (lyrics.synced && second>=5) return entry
   const shift=vocalOffset(vocal,song.phrases) ?? 0
+  if (lyrics.synced && second+shift>=.05) return entry
+  const checked={...lyrics,synced:true}
   // Catalog times are usually good to a few tenths of a second, so smaller differences are left alone.
   if (Math.abs(shift)>=.45) {
     /** Move a time and round it to 1 ms, so a line and a note that start together still do. */
-    const move=(time:number)=>Math.max(0,Math.round((time+shift)*1000)/1000)
+    const move=(time:number)=>Math.round((time+shift)*1000)/1000
     try { return remap(entry,withGuide(song,mapLines(song,song.phrases.map(p=>({start:move(p.start),end:move(p.end),text:p.text})))),checked) }
     catch { /* A shift that pushes lines off the recording cannot be right. */ }
   }

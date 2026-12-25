@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import { accompaniment, addMelody, blockSize, splitBacking } from '../src/backing'
 import { findActivePhraseIndex, hasQuickSubdivision, lyricProgress, phraseSubdivisions } from '../src/Karaoke'
 import type { Entry } from '../src/lesson'
-import { audioOffset, autoOffset, markRests, retime, syncLyrics, vocalOffset, withVocalCues } from '../src/lyrics'
+import { audioOffset, autoOffset, mapLines, markRests, retime, syncLyrics, vocalOffset, withVocalCues } from '../src/lyrics'
 import { perform } from '../src/grand'
 import type { Phrase, Song } from '../src/types'
 
@@ -342,6 +342,23 @@ describe('karaoke lyric timing', () => {
     })
     assert.equal(synced.mapRevision, 1)
     assert.equal(syncLyrics(synced, vocal), synced, 'lyrics are checked only once')
+    // Credits at the start must not stop the move, also in songs that an older version saved as checked.
+    const credits = [{ start: 0.11, end: 0.66, text: '周杰伦 - 枫', notes: [] }, { start: 0.66, end: 0.81, text: '作词：宋健彰', notes: [] },
+      { start: 0.81, end: sung[0]! + 2.75, text: '作曲：周杰伦', notes: [] }]
+    for (const checked of [undefined, true]) {
+      const credited: Entry = { ...entry, song: { ...entry.song, phrases: [...credits, ...entry.song.phrases] },
+        lyrics: { source: 'LRCLIB', timing: 'line', synced: checked } }
+      const moved = syncLyrics(credited, vocal)
+      assert.deepEqual(moved.song.phrases.map((p) => p.text), credited.song.phrases.map((p) => p.text))
+      moved.song.phrases.slice(3).forEach((p, i) => assert.ok(Math.abs(p.start - sung[i]!) <= 0.1, `line ${i} at ${p.start}, sung at ${sung[i]}`))
+      moved.song.phrases.slice(1).forEach((p, i) => assert.equal(p.start, moved.song.phrases[i]!.end))
+      assert.equal(syncLyrics(moved, vocal), moved, 'opening the song again changes nothing')
+    }
+    // Word times go with a credit that is pushed off the start, and stay with the sung lines.
+    const worded = [...credits, { start: 12.77, text: '乌云' }].map((l) => ({ ...l, words: [{ text: l.text, start: l.start, end: l.start + 0.1 }] }))
+    const shifted = mapLines({ ...entry.song, phrases: [] }, worded, -1.25)
+    assert.deepEqual(shifted.map((p) => !!p.words), [false, false, false, true])
+    assert.ok(Math.abs(shifted[3]!.words![0]!.start - 11.52) < 0.001)
     const manual: Entry = { ...entry, lyrics: { source: 'Manual', timing: 'line' } }
     assert.equal(syncLyrics(manual, vocal), manual, 'timing the singer entered stays as it is')
   })

@@ -273,7 +273,7 @@ function App() {
     let next=item
     if (item.song.kind==='file' && pcm) {
       const vocal=vocalCache.current.get(item.song.id)
-      if (vocal) next=markRests(item,vocal)
+      if (vocal) next=markRests(syncLyrics(item,vocal),vocal)
       next={...next,song:withVocalCues(next.song,vocal ?? pcm,!!vocal)}
     }
     change(next);setNotice('');reload(n=>n+1);setDialog(undefined)

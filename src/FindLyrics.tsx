@@ -81,14 +81,14 @@ export function FindLyrics({entry,pcm,vocal,ai,save}:{
         return {next,phrases,info,note:`${placed.matched} of ${placed.total} lines placed on sheet music`}
       } else {
         phrases=fromHit(song,selected!,offset)
-        // Timing the singer has shifted or checked against the vocals must not be moved again later.
-        info={source:'LRCLIB',timing:timing(phrases,selected!.timing!=='plain'),synced:!!offset||!!vocal}
+        // Timing the singer has shifted must not be moved again later.
+        info={source:'LRCLIB',timing:timing(phrases,selected!.timing!=='plain'),synced:!!offset}
       }
       const next=remap(entry,withGuide(mapped??song,phrases),info)
       if (mapped && !song.phrases.some(p=>p.notes.length)) next.method='gemini'
       return {next,phrases,info}
     } catch(e) {return {error:message(e)}}
-  },[entry,song,mapped,selected,offset,vocal])
+  },[entry,song,mapped,selected,offset])
   return <div className="form search-lyrics">
     <form onSubmit={e=>{e.preventDefault();if (title.trim() && !busy) void search()}}>
       <fieldset disabled={!!busy}>

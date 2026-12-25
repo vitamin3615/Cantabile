@@ -320,13 +320,15 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.cantabile-stage__bar-word')].map((e) => e.textContent).join('') === '讓我')
 
   // 6. Once the vocals are separated, catalog lyrics that are 2.75 s late move back onto the singing, and a written solo leaves the guide.
+  // Credits at the start stopped the move in older versions, which still saved the lyrics as checked.
   const sungLines = [1.2, 5.9, 11.8, 15.1, 21.6, 27.4, 31]
   await page.evaluate((starts) => {
     const library = JSON.parse(localStorage.getItem('library')), entry = library.at(-1)
     entry.song.duration = 40
     entry.song.guide = [...starts, 36].map((start) => ({ start, end: start + 2, midi: 62 }))
-    entry.song.phrases = starts.map((start, i) => ({ start: start + 2.75, end: (starts[i + 1] ?? 40) + (i < 6 ? 2.75 : 0), text: '讓我', notes: [] }))
-    entry.lyrics = { source: 'LRCLIB', timing: 'line' }
+    entry.song.phrases = [{ start: 0.1, end: 0.6, text: '作词：甲', notes: [] }, { start: 0.6, end: 3.95, text: '作曲：乙', notes: [] },
+      ...starts.map((start, i) => ({ start: start + 2.75, end: (starts[i + 1] ?? 40) + (i < 6 ? 2.75 : 0), text: '讓我', notes: [] }))]
+    entry.lyrics = { source: 'LRCLIB', timing: 'line', synced: true }
     entry.method = 'score'
     localStorage.setItem('library', JSON.stringify(library))
   }, sungLines)
@@ -337,15 +339,32 @@ try {
   if (await skip.count()) await skip.click()
   await page.locator('.pick').last().click()
   await page.locator('.pick[aria-busy=true]').waitFor({state:'detached'})
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('library')).at(-1).lyrics.synced)
-  const synced = await page.evaluate(() => JSON.parse(localStorage.getItem('library')).at(-1).song.phrases)
-  synced.forEach((p, i) => {
-    assert(Math.abs(p.start - sungLines[i]) <= 0.1, `line ${i} at ${p.start}, sung at ${sungLines[i]}`)
-    assert.equal(p.notes.length, 1)
-  })
+  /** Check that every sung line of the newest song starts with the voice and holds its own note. */
+  const checkLines = async () => {
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('library')).at(-1).song.phrases[2].start < 2)
+    const phrases = await page.evaluate(() => JSON.parse(localStorage.getItem('library')).at(-1).song.phrases)
+    assert.equal(phrases.length, 9)
+    phrases.slice(2).forEach((p, i) => {
+      assert(Math.abs(p.start - sungLines[i]) <= 0.1, `line ${i} at ${p.start}, sung at ${sungLines[i]}`)
+      assert.equal(p.notes.length, 1)
+    })
+  }
+  await checkLines()
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('library')).at(-1).song.guide.filter((n) => n.unsung).map((n) => n.start)), [36])
+
+  // 7. A sheet chosen after the vocals are ready is checked against them too.
+  await app.evaluate((_, syncedLyrics) => {
+    globalThis.fetch = async () => Response.json([{ id: 1, trackName: 'Late', artistName: '', albumName: '', duration: 40, syncedLyrics }])
+  }, ['[00:00.10]作词：甲', '[00:00.60]作曲：乙', ...sungLines.map((t) => `[00:${(t + 2.75).toFixed(2).padStart(5, '0')}]讓我`)].join('\n'))
+  await click('Find lyrics')
+  await page.getByLabel('Song title').fill('Late')
+  await click('Search')
+  await page.locator('.lyric-preview').getByText('00:03.95').waitFor()
+  await click('Apply lyrics')
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'))
+  await checkLines()
   assert.deepEqual(errors, [])
-  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice, late lyrics, hidden solo).')
+  console.log('Sheet music E2E checks passed (PDF guardrail, standalone .eop two-hand piano, MP3 alignment & piano unlock, removal, import with a recording, solo notice, late lyrics, hidden solo, chosen sheet).')
 } finally {
   await app.close()
 }
