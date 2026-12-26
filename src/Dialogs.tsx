@@ -65,6 +65,16 @@ export function SongFields({title,artist,setTitle,setArtist}:{
   </div>
 }
 
+/** Change the title and artist shown for a library song. */
+export function RenameSong({song,save}: {song:Song; save:(title:string,artist:string)=>void}) {
+  const [title,setTitle] = useState(song.title)
+  const [artist,setArtist] = useState(song.artist)
+  return <form className="form" onSubmit={e=>{e.preventDefault();save(title.trim(),artist.trim())}}>
+    <SongFields title={title} artist={artist} setTitle={setTitle} setArtist={setArtist}/>
+    <button className="primary" disabled={!title.trim()}>Save name</button>
+  </form>
+}
+
 /** Read a chosen score file, offline for .eop and .mid or through Gemini for .pdf. */
 async function readScoreFile(file:File):Promise<ParsedScore> {
   const bytes = new Uint8Array(await file.arrayBuffer())

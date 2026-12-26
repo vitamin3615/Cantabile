@@ -169,6 +169,7 @@ details+details {border-top:1px solid var(--rule)}
 .pick[aria-current] b {color:#a93d2b}
 .pick small {font-size:12px}
 .library .icon {position:absolute;right:6px;top:8px;width:30px;height:30px;font-size:14px;color:var(--muted);background:#fffefa;opacity:0}
+.library .icon:not(:last-child) {right:38px}
 .library:hover .icon,.library .icon:focus-visible {opacity:1}
 .empty {text-align:center;display:flex;align-items:center;flex-direction:column;gap:15px;padding:56px}
 details summary {display:flex;align-items:center;gap:20px;cursor:pointer}

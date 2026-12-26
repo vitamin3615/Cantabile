@@ -6,7 +6,7 @@ import { AudioLines, ChartNoAxesColumn, ChevronRight, CircleAlert, Headphones, L
   Mic, MicVocal, Music2, PanelLeft, PencilLine, Piano, Plus, Search, Settings2, SkipBack, SkipForward, Sparkles, Square, Timer, Trash2, UserRound, X } from 'lucide-react'
 import { demo, noteComparisonStereo, playStudy, playStudyStereo, prompts, warmup } from './demo'
 import { playPiano } from './grand'
-import { EditLyrics, ImportSong, Modal, Preferences, SheetMusicDialog, message } from './Dialogs'
+import { EditLyrics, ImportSong, Modal, Preferences, RenameSong, SheetMusicDialog, message } from './Dialogs'
 import { FindLyrics } from './FindLyrics'
 import { Performance } from './Performance'
 import { LyricsPanel, lineScore } from './LyricsPanel'
@@ -39,7 +39,7 @@ const pages = { Studio:AudioLines, Progress:ChartNoAxesColumn }
 // Narrower windows keep their width for the melody, so the library opens over it instead of beside it.
 const wide = window.matchMedia('(min-width:1200px)')
 type Page = keyof typeof pages
-type Dialog = 'Add song'|'Settings'|'Find lyrics'|'Edit lyrics & tempo'|'Remove song'|'Voice setup'|'Sheet music'
+type Dialog = 'Add song'|'Settings'|'Find lyrics'|'Edit lyrics & tempo'|'Rename song'|'Remove song'|'Voice setup'|'Sheet music'
 type Take = { attempt: Attempt; pcm: Float32Array; rate: number; points: Point[] }
 const guideLabel = {written:'Piano study',gemini:'Gemini estimate',estimated:'Estimated melody',manual:'Manual guide',score:'Sheet music'}
 
@@ -86,7 +86,7 @@ function App() {
   const [page,setPage] = useState<Page>('Studio')
   const [voice,setVoice] = useState<VoiceSettings>(()=>JSON.parse(localStorage.getItem('voiceSetup') ?? 'null') ?? {autoFit:false})
   const [dialog,setDialog] = useState<Dialog|undefined>(()=>localStorage.getItem('voiceSetup') ? undefined : 'Voice setup')
-  const [removing,setRemoving] = useState<Entry>()
+  const [target,setTarget] = useState<Entry>()
   const [error,setError] = useState('')
   const [revision,reload] = useState(0)
   const [notice,setNotice] = useState('')
@@ -291,14 +291,14 @@ function App() {
   }
   /** Delete the chosen library entry and its stored reference after confirmation. */
   async function remove() {
-    if (!removing) return
-    const id=removing.song.id
+    if (!target) return
+    const id=target.song.id
     cancelBacking(id)
     vocalCache.current.delete(id)
     refineSeq.current.delete(id)
     await Promise.all([media(id,null),media(id+':stereo',null),media(id+':backing',null),media(id+':vocals',null),media(id+':score',null)])
     setEntries(old=>old.filter(e=>e.song.id!==id))
-    if (removing.song.id===current) {setCurrent(demo.id); setPcm(study); setStereo(studyStereo)}
+    if (id===current) {setCurrent(demo.id); setPcm(study); setStereo(studyStereo)}
     setDialog(undefined)
   }
   return <>
@@ -326,7 +326,11 @@ function App() {
           <span className="pick-text"><b>{item.song.title}</b><small>{item.song.artist || 'Local recording'} · {clock(item.song.duration)}</small>
             <LibraryProgress entry={item} voice={voice}/></span>
         </button>
-        {item.song.kind!=='demo' && <button className="icon" title="Remove song" aria-label={'Remove '+item.song.title} onClick={()=>{setRemoving(item);setDialog('Remove song')}}><Trash2/></button>}
+        {item.song.kind!=='demo' && <>
+          {/* A song that is still opening would restore its old name. */}
+          <button className="icon" title="Rename song" aria-label={'Rename '+item.song.title} disabled={!!opening} onClick={()=>{setTarget(item);setDialog('Rename song')}}><PencilLine/></button>
+          <button className="icon" title="Remove song" aria-label={'Remove '+item.song.title} onClick={()=>{setTarget(item);setDialog('Remove song')}}><Trash2/></button>
+        </>}
       </div>)}</aside>}
     <main className="wrap">
       {error && <div role="alert" className="warning">{error}<button onClick={()=>setError('')}><X/></button></div>}
@@ -388,7 +392,10 @@ function App() {
         const remapped=remap(entry,song,edited??entry.lyrics)
         saveLyrics(notesEdited && entry.method==='estimated' ? {...remapped,method:'manual'} : remapped)
       }}/>}
-      {dialog==='Remove song' && <div className="form"><p>Remove {removing?.song.title}, its local copy and practice history? Your original file stays in place.</p>
+      {dialog==='Rename song' && target && <RenameSong song={target.song} save={(title,artist)=>{
+        setEntries(old=>old.map(e=>e.song.id===target.song.id ? {...e,song:{...e.song,title,artist}} : e));setDialog(undefined)
+      }}/>}
+      {dialog==='Remove song' && <div className="form"><p>Remove {target?.song.title}, its local copy and practice history? Your original file stays in place.</p>
         <button className="primary" onClick={remove}>Remove from library</button></div>}
     </Modal>}
   </>
